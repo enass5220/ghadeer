@@ -131,6 +131,21 @@ async def test_retrain_endpoint_trains_reloads_and_rescores(
     assert (model_dir / "flood_xgb_latest.json").exists()
     assert (model_dir / "flood_xgb_latest.meta.json").exists()
     assert ml_predictor.get_predictor().loaded  # hot-reloaded in this process
+    stored = (await db_session.execute(text("SELECT meta FROM ml_models"))).scalars().all()
+    assert [m["training_samples_count"] for m in stored] == [5008]
+
+
+async def test_restore_model_from_db(trained_model, db_session, tmp_path, monkeypatch):
+    await db_session.execute(text("DELETE FROM ml_models"))
+    await ml_predictor.save_model_to_db(db_session)
+    # A fresh instance with an empty disk, as after a restart on an ephemeral host.
+    monkeypatch.setattr(get_settings(), "model_path", tmp_path / "fresh" / "flood_xgb_latest.json")
+    monkeypatch.setattr(ml_predictor, "_predictor", None)
+    assert not ml_predictor.get_predictor().loaded
+    assert await ml_predictor.restore_model_from_db(db_session) is True
+    assert ml_predictor.get_predictor().loaded
+    assert ml_predictor.get_predictor().meta["training_samples_count"] == 3000
+    assert await ml_predictor.restore_model_from_db(db_session) is False  # already current
 
 
 async def test_retrain_requires_admin_key(client):

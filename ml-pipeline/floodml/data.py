@@ -30,7 +30,11 @@ ORDER BY v.verified_at
 
 
 def sqlalchemy_sync_url(database_url: str) -> str:
-    """Accept libpq, psycopg or asyncpg URLs; return a psycopg (sync) SQLAlchemy URL."""
+    """Accept libpq, psycopg or asyncpg URLs; return a psycopg (sync) SQLAlchemy URL.
+
+    asyncpg's `ssl=` query parameter becomes libpq's `sslmode=`.
+    """
+    database_url = database_url.replace("?ssl=", "?sslmode=").replace("&ssl=", "&sslmode=")
     for prefix in (
         "postgresql+asyncpg://",
         "postgresql+psycopg://",

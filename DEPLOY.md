@@ -1,0 +1,172 @@
+# Deploying FloodGuard for $0
+
+| Part | Free host | What runs there |
+| --- | --- | --- |
+| Database | **Supabase** or **Neon** (free plan) | PostgreSQL + PostGIS |
+| API | **Render** free web service (Docker) | FastAPI, the scheduler jobs and the XGBoost model |
+| Driver app and operator app | **Cloudflare Pages** (or Vercel) | Two static Vite builds |
+
+Only two values are secret: `DATABASE_URL` and `ADMIN_API_KEY`. Enter them in the host
+dashboards. Never put them in a file in this repository.
+
+Do the steps in this order: database, API, apps, then CORS.
+
+---
+
+## 1. Database
+
+Pick one. Both work with the API and the migration runner without code changes: plain
+`postgresql://` URLs and `?sslmode=require` are converted for asyncpg automatically.
+
+### Option A: Supabase
+
+1. Create a free project. Pick the region closest to your users (e.g. Frankfurt, `eu-central-1`).
+2. Open **Connect** on the project page and copy the **Session pooler** connection string.
+   It looks like
+   `postgresql://postgres.<ref>:<password>@aws-0-<region>.pooler.supabase.com:5432/postgres`.
+   Add `?sslmode=require` at the end.
+   - Use the session pooler on port **5432**. The direct connection (`db.<ref>.supabase.co`)
+     is IPv6-only and Render can't reach it. The transaction pooler (port 6543) breaks
+     asyncpg's prepared statements.
+3. You don't need to enable PostGIS by hand: migration `001` runs `CREATE EXTENSION IF NOT EXISTS postgis`.
+
+Free projects pause after about a week with no database activity. The scheduler queries the
+database every few minutes while the API is awake, so a kept-awake API (step 2.4) also keeps
+the project active.
+
+### Option B: Neon
+
+1. Create a free project in a European region.
+2. On the dashboard, copy the connection string with **Connection pooling turned off** (the
+   host must not contain `-pooler`). It looks like
+   `postgresql://<user>:<password>@ep-<name>.<region>.aws.neon.tech/neondb?sslmode=require`.
+   Neon's pooler runs in transaction mode, which breaks asyncpg's prepared statements.
+
+Neon suspends idle compute after 5 minutes and wakes it in about a second on the next query.
+
+---
+
+## 2. API on Render
+
+1. Push this repository to GitHub (already done: `enass5220/ghadeer`).
+2. In Render: **New > Blueprint**, connect the repository. Render reads [`render.yaml`](render.yaml)
+   and proposes one free web service, `floodguard-api`, built from `backend/Dockerfile`.
+3. Render asks for the values marked `sync: false`:
+   - `DATABASE_URL`: the URL from step 1.
+   - `CORS_ORIGINS`: leave it as `http://localhost:5173` for now; you set the real value in step 4.
+
+   `ADMIN_API_KEY` is generated for you. Open the service's **Environment** tab to copy it:
+   operators type it into the admin app's sign-in screen.
+4. Deploy. The first build takes a few minutes (it installs XGBoost and trains a bootstrap
+   model into the image). On start the container:
+   1. applies any pending `database/migrations/*.sql` (`RUN_MIGRATIONS=true`),
+   2. loads the Misrata demo data if `SEED_SAMPLE_DATA=true`,
+   3. starts uvicorn with **one worker** (the scheduler runs inside the API process).
+5. Check `https://<service>.onrender.com/api/health`. It should answer
+   `{"status":"ok","postgis":"3.x"}`.
+6. **Demo data (optional):** set `SEED_SAMPLE_DATA=true`, let it redeploy once, then set it back
+   to `false`. The seed is idempotent, so leaving it on is harmless.
+
+### Keeping the free API awake
+
+A free Render service sleeps after 15 minutes without traffic and takes about a minute to
+wake. While it sleeps, the weather poll, traffic-anomaly check and confidence decay don't run.
+To keep it awake, create a free job at [cron-job.org](https://cron-job.org) (or UptimeRobot)
+that requests `https://<service>.onrender.com/api/health` **every 10 minutes**.
+
+One service running all month uses about 744 of the 750 free instance hours, so keep only
+one free Render service running on the account.
+
+### Without Render
+
+The image runs on any Docker host (Koyeb, Fly.io, a VM):
+
+```bash
+docker build -f backend/Dockerfile -t floodguard-api .
+docker run -p 8000:8000 -e DATABASE_URL=... -e ADMIN_API_KEY=... -e CORS_ORIGINS=... floodguard-api
+```
+
+Build from the **repository root**: the image also needs `ml-pipeline/` and `database/`.
+
+---
+
+## 3. The two apps on Cloudflare Pages
+
+Create two Pages projects from the same repository (**Workers & Pages > Create > Pages >
+Connect to Git**):
+
+| Setting | Driver app | Operator app |
+| --- | --- | --- |
+| Project name (becomes the URL) | `floodguard` | `floodguard-admin` |
+| Framework preset | None | None |
+| Build command | `npm ci && npm run build -w apps/citizen-pwa` | `npm ci && npm run build -w apps/admin-dashboard` |
+| Build output directory | `apps/citizen-pwa/dist` | `apps/admin-dashboard/dist` |
+| Root directory | *(leave empty)* | *(leave empty)* |
+| Env var `VITE_API_BASE_URL` | `https://<service>.onrender.com/api` | same |
+| Env var `NODE_VERSION` | `22` | `22` |
+
+`VITE_API_BASE_URL` is read at **build time**. After changing it, retry the deployment.
+
+The apps have no client-side routes (each is a single screen), so they need no SPA rewrite
+rules. Each app's `public/_headers` file stops browsers from caching `index.html` and the
+service worker, so new builds reach users, and caches the hashed files in `/assets/` for a
+year.
+
+### Vercel instead
+
+Import the repository twice. For each project, set **Root Directory** to `apps/citizen-pwa` or
+`apps/admin-dashboard` and add `VITE_API_BASE_URL`. Each app's `vercel.json` sets the install
+command (run from the repository root, for the npm workspace), the build and the cache headers.
+
+---
+
+## 4. Allow the apps to call the API (CORS)
+
+In Render, set `CORS_ORIGINS` to both app URLs, comma-separated, with no trailing slash:
+
+```
+https://floodguard.pages.dev,https://floodguard-admin.pages.dev
+```
+
+Add your custom domains here too if you attach any. Saving the variable redeploys the API.
+Then open the driver app: hazards should load on the Misrata map, and the admin app should
+accept the `ADMIN_API_KEY`.
+
+---
+
+## Running migrations
+
+Migrations are plain SQL files in `database/migrations/`, applied in name order by
+[`backend/migrate.py`](backend/migrate.py). It records each applied file in a
+`schema_migrations` table and takes a database lock, so it is safe to run on every deploy.
+
+- **Automatically:** every container start (turn off with `RUN_MIGRATIONS=false`).
+- **By hand**, from your computer against any database:
+
+  ```bash
+  cd backend
+  pip install -r requirements.txt
+  DATABASE_URL='postgresql://...?...sslmode=require' python migrate.py           # apply pending
+  DATABASE_URL='...' python migrate.py --status                               # list applied/pending
+  DATABASE_URL='...' python migrate.py --seed                                 # also load demo data
+  ```
+
+To change the schema, add the next numbered file (e.g. `005_add_x.sql`). Never edit a file
+that has already been applied: the runner warns when an applied file's checksum changes.
+
+---
+
+## Free-tier limits to know
+
+- **No persistent disk on Render.** The model baked into the image is trained on synthetic
+  data. When an operator presses **Retrain AI Model**, the new model is also saved to the
+  `ml_models` table (the last 5 are kept) and restored automatically after every restart or
+  redeploy.
+- **Cold starts.** Without the keep-awake ping, the first request after a quiet period waits
+  about a minute.
+- **Map tiles.** The apps use `tile.openstreetmap.org`, whose usage policy allows light use only.
+  Before a public launch, switch `lib/mapStyle.ts` in both apps to a self-hosted or other free
+  tile source.
+- **Weather and elevation** come from Open-Meteo's free, keyless API (non-commercial use).
+- **Secrets** stay in the Render and Pages dashboards. `.env.example` lists every variable
+  with placeholder values only.

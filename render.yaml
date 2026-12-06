@@ -1,0 +1,34 @@
+# Render Blueprint: the FloodGuard API (FastAPI + scheduler + flood model) on the free plan.
+# Render dashboard > New > Blueprint > pick this repository. See DEPLOY.md.
+services:
+  - type: web
+    name: floodguard-api
+    runtime: docker
+    plan: free
+    region: frankfurt          # closest Render region to Libya
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    healthCheckPath: /api/health
+    buildFilter:
+      paths:
+        - backend/**
+        - ml-pipeline/**
+        - database/**
+        - render.yaml
+    envVars:
+      # Secrets: entered in the Render dashboard, never committed.
+      - key: DATABASE_URL
+        sync: false             # Supabase session pooler or Neon direct URL
+      - key: ADMIN_API_KEY
+        generateValue: true     # copy it from the dashboard to sign in to the admin app
+      # Comma-separated frontend origins, e.g. https://floodguard.pages.dev,https://floodguard-admin.pages.dev
+      - key: CORS_ORIGINS
+        sync: false
+      - key: RUN_MIGRATIONS
+        value: "true"
+      - key: SEED_SAMPLE_DATA
+        value: "false"          # set "true" once to load the Misrata demo data
+      - key: CITY_CENTER_LAT
+        value: "32.3754"
+      - key: CITY_CENTER_LON
+        value: "15.0925"

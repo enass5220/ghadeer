@@ -96,6 +96,8 @@ async def retrain_model(session: AsyncSession = Depends(get_session)) -> Retrain
     except ml_predictor.RetrainError as exc:
         status = 409 if "already in progress" in str(exc) else 500
         raise HTTPException(status, detail=str(exc)) from exc
+    await ml_predictor.save_model_to_db(session)  # survives restarts on ephemeral disks
+    await session.commit()
     rescored = 0
     weather = await latest_observation(session)
     if weather and weather["is_raining"] and not weather["is_stale"]:

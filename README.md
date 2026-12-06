@@ -45,7 +45,9 @@ npm run dev:admin                    # http://localhost:5174
 Migrations in `database/migrations/` are the schema's source of truth, run in order, and are
 idempotent (re-running is a no-op). `001` creates the core tables; `002` adds the weather log,
 the ML retraining flag on verifications, and the timestamp used by confidence decay; `003`
-adds the 24-hour rainfall total. Tables:
+adds the 24-hour rainfall total; `004` stores retrained models so they survive restarts on
+hosts without a persistent disk. `python backend/migrate.py` applies pending files and records
+them in `schema_migrations` (`--status` lists them, `--seed` also loads the sample data). Tables:
 
 | table | purpose |
 | --- | --- |
@@ -54,6 +56,7 @@ adds the 24-hour rainfall total. Tables:
 | `user_telemetry` | Anonymous per-segment speed samples for slowdown detection |
 | `ai_field_verifications` | Operator ground truth: the model's training labels |
 | `weather_observations` | One row per Open-Meteo poll; the latest fresh row decides "is it raining" |
+| `ml_models` | Retrained flood models (latest 5); the newest is restored at startup |
 
 Every geometry column has a GIST index (plus a partial GIST index on active reports).
 `database/seed_sample_data.sql` loads six illustrative road segments in Misrata, Libya
@@ -141,6 +144,11 @@ cd ml-pipeline && ruff check . && pytest
 npm run build                             # type-checks and builds both apps
 npm test -w apps/citizen-pwa              # geofence, tier and offline-cache logic
 ```
+
+## Deploying for $0
+
+[DEPLOY.md](DEPLOY.md) walks through Supabase or Neon (PostGIS), Render (the API in
+`backend/Dockerfile`, described by `render.yaml`) and Cloudflare Pages or Vercel (both apps).
 
 ## Notes
 

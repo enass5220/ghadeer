@@ -10,6 +10,7 @@ Features come from floodml.features, the same code the training pipeline uses
 """
 
 import asyncio
+import json
 import logging
 import os
 import sys
@@ -137,6 +138,64 @@ async def score_segments(session: AsyncSession, rain: RainInputs) -> int:
         ],
     )
     return len(segments)
+
+
+# ---------------------------------------------------------------- persistence
+# Hosts with an ephemeral disk lose a retrained model on restart, so every retrained
+# model is also stored in the ml_models table and restored at startup.
+
+KEEP_MODELS = 5
+
+
+async def save_model_to_db(session: AsyncSession) -> int:
+    """Store the current model files as the newest ml_models row; returns its id."""
+    from floodml.export import meta_path_for
+
+    path = Path(get_settings().model_path)
+    model_id = (
+        await session.execute(
+            text(
+                "INSERT INTO ml_models (model_json, meta) VALUES (:m, CAST(:meta AS jsonb)) "
+                "RETURNING model_id"
+            ),
+            {"m": path.read_text(), "meta": meta_path_for(path).read_text()},
+        )
+    ).scalar_one()
+    await session.execute(
+        text(
+            "DELETE FROM ml_models WHERE model_id NOT IN "
+            "(SELECT model_id FROM ml_models ORDER BY created_at DESC LIMIT :keep)"
+        ),
+        {"keep": KEEP_MODELS},
+    )
+    return model_id
+
+
+async def restore_model_from_db(session: AsyncSession) -> bool:
+    """Load the newest stored model if it is newer than the one on disk. True if restored."""
+    from floodml.export import meta_path_for
+
+    row = (
+        await session.execute(
+            text("SELECT model_json, meta FROM ml_models ORDER BY created_at DESC LIMIT 1")
+        )
+    ).one_or_none()
+    if row is None:
+        return False
+    predictor = get_predictor()
+    stored_at = str(row.meta.get("trained_at") or "")
+    if predictor.loaded and stored_at <= str(predictor.meta.get("trained_at") or ""):
+        return False
+    path = Path(predictor.model_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".restore.tmp")
+    tmp.write_text(row.model_json)
+    os.replace(tmp, path)
+    meta_path_for(path).write_text(json.dumps(row.meta))
+    restored = predictor.reload()
+    if restored:
+        log.info("Restored flood model trained %s from the database", stored_at)
+    return restored
 
 
 class RetrainError(RuntimeError):

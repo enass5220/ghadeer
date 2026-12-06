@@ -1,6 +1,7 @@
 import type { FeatureCollection, LineString, Point } from 'geojson'
 
-const BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
+// e.g. https://floodguard-api.onrender.com/api in production; same-origin /api in dev.
+const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 const KEY_STORAGE = 'fg.adminKey'
 
 export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction'

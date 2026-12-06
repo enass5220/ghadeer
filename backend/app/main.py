@@ -5,17 +5,23 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.db import engine
+from app.db import SessionLocal, engine
 from app.routers import admin, hazards, health, reports, segments, telemetry
-from services.ml_predictor import get_predictor
+from services.ml_predictor import get_predictor, restore_model_from_db
 from services.scheduler import build_scheduler
 
 logging.basicConfig(level=logging.INFO)
+log = logging.getLogger("floodguard")
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     get_predictor()  # load the flood model at startup (logs a warning if none exists yet)
+    try:  # a retrained model stored in the database beats the one baked into the image
+        async with SessionLocal() as session:
+            await restore_model_from_db(session)
+    except Exception as exc:  # noqa: BLE001 - never block startup on this
+        log.warning("Could not restore a stored model: %s", exc)
     scheduler = build_scheduler() if get_settings().scheduler_enabled else None
     if scheduler:
         scheduler.start()
