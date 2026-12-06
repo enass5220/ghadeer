@@ -96,6 +96,9 @@ Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 its lowest point via the Open-Meteo Elevation API, then stores the profile, min/max elevation and
 `B = clamp(0.7 * D + 0.3 * S * 100, 0, 100)` where `D` is depression depth and `S = delta_h / L`.
 
+`backend/scripts/import_osm_roads.py` loads the real road network from OpenStreetMap and
+scores every segment the same way, in bulk; see DEPLOY.md, "Real roads from OpenStreetMap".
+
 ## ML pipeline
 
 ```bash

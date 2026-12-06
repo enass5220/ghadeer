@@ -144,6 +144,44 @@ accept the `ADMIN_API_KEY`.
 
 ---
 
+## Real roads from OpenStreetMap
+
+The sample seed has six illustrative roads. [`backend/scripts/import_osm_roads.py`](backend/scripts/import_osm_roads.py)
+replaces them with Misrata's real drivable road network from OpenStreetMap (free Overpass API),
+split at junctions into segments of at most 250 m, each scored with the basin formula from
+free Open-Meteo elevations. It is safe to re-run: rows are keyed by OSM way and piece, so a
+re-run updates them in place and keeps `ai_flood_probability`, reports and verifications.
+
+Open-Meteo's free tier allows about 10,000 elevation lookups a day, so a full city may take
+two runs. Every fetched elevation is cached in the `elevation_cells` table; when a run stops
+at the limit, the remaining roads are saved unscored and the next run finishes them.
+
+**Option 1: GitHub Actions (nothing to install).**
+
+1. GitHub repo > **Settings > Secrets and variables > Actions > New repository secret**:
+   name `DATABASE_URL`, value the same Supabase URL Render uses.
+2. **Actions > Import OSM roads > Run workflow**. Try `mode = dry-run` first: it writes no
+   database and attaches `misrata-roads.geojson` plus a score summary to the run.
+3. Run again with `mode = import` (leave *replace placeholders* ticked). It applies pending
+   migrations, imports, deletes the six sample roads and relinks their reports to the
+   nearest real road. If the summary says it stopped at the elevation limit, run it again
+   the next day.
+
+**Option 2: from your computer.**
+
+```bash
+cd backend
+pip install -r requirements.txt
+export DATABASE_URL='postgresql://...?sslmode=require'     # PowerShell: $env:DATABASE_URL='...'
+python migrate.py                                          # adds 005_osm_road_import.sql
+python -m scripts.import_osm_roads --replace-placeholders
+python -m scripts.import_osm_roads --help                  # bbox, road classes, budget, --prune
+```
+
+Keep `SEED_SAMPLE_DATA=false` on Render afterwards, or the next deploy re-adds the sample roads.
+
+---
+
 ## Running migrations
 
 Migrations are plain SQL files in `database/migrations/`, applied in name order by

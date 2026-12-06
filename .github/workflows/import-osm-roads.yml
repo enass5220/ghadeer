@@ -1,0 +1,116 @@
+# Import the real Misrata road network from OpenStreetMap into road_segments.
+# Actions tab > "Import OSM roads" > Run workflow. See DEPLOY.md, "Real roads from OpenStreetMap".
+#
+# mode=dry-run   touches no database: writes misrata-roads.geojson (an artifact) and a
+#                score summary, to check the result first.
+# mode=import    needs the DATABASE_URL repository secret (Settings > Secrets and variables >
+#                Actions). Applies pending migrations, then upserts the roads and scores.
+#
+# The free Open-Meteo Elevation API allows ~10,000 calls a day. Fetched elevations are
+# kept (in the database and in the Actions cache), so if a run
+# stops at the daily limit, run it again the next day and it carries on.
+name: Import OSM roads
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "dry-run (no database) or import (writes to DATABASE_URL)"
+        type: choice
+        options: [dry-run, import]
+        default: dry-run
+      replace_placeholders:
+        description: "Delete the hand-made sample roads (import mode)"
+        type: boolean
+        default: true
+      prune:
+        description: "Delete OSM roads that no longer exist in OSM (import mode)"
+        type: boolean
+        default: false
+      budget:
+        description: "Most coordinates to send to Open-Meteo in this run"
+        default: "9000"
+
+concurrency:
+  group: import-osm-roads
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - run: pip install -r requirements.txt
+
+      # Elevations fetched by earlier runs, so a dry run's lookups are not spent twice.
+      - name: Restore elevation cache
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/elevation-cache.json
+          key: osm-elevation-${{ github.run_id }}
+          restore-keys: osm-elevation-
+
+      - name: Dry run
+        if: inputs.mode == 'dry-run'
+        run: |
+          python -m scripts.import_osm_roads --no-db \
+            --budget "${{ inputs.budget }}" \
+            --elevation-cache-file elevation-cache.json \
+            --save-overpass overpass.json \
+            --geojson misrata-roads.geojson | tee import.log
+
+      - name: Save elevation cache
+        if: always() && hashFiles('backend/elevation-cache.json') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: backend/elevation-cache.json
+          key: osm-elevation-${{ github.run_id }}
+
+      - name: Import
+        if: inputs.mode == 'import'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "::error::Add the DATABASE_URL repository secret first"; exit 1
+          fi
+          python migrate.py
+          python -m scripts.import_osm_roads \
+            --budget "${{ inputs.budget }}" \
+            --elevation-cache-file elevation-cache.json \
+            ${{ inputs.replace_placeholders && '--replace-placeholders' || '' }} \
+            ${{ inputs.prune && '--prune' || '' }} \
+            --geojson misrata-roads.geojson | tee import.log
+
+      - name: Summary
+        if: always()
+        run: |
+          if [ -f import.log ]; then
+            { echo '```'; cat import.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=Import summary::$(sed -n '/^segments:/,$p' import.log | sed ':a;N;$!ba;s/%/%25/g;s/\n/%0A/g')"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: misrata-roads
+          path: |
+            backend/misrata-roads.geojson
+            backend/overpass.json
+            backend/import.log
+          if-no-files-found: ignore
+          retention-days: 14
