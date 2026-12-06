@@ -392,6 +392,14 @@ async def finish(
 def summarize(scored: Sequence[Scored]) -> str:
     done = [s for s in scored if s.metrics]
     lines = [f"segments: {len(scored)}, scored: {len(done)}, unscored: {len(scored) - len(done)}"]
+    per_class: dict[str, list[int]] = {}
+    for s in scored:
+        c = per_class.setdefault(s.piece.highway, [0, 0, 0])
+        c[0] += 1
+        c[1] += 1 if s.metrics else 0
+        c[2] += round(s.piece.length_m)
+    lines.append("by class (segments / scored / km):")
+    lines += [f"  {h:>15}: {n:6d} {k:6d} {m / 1000:8.1f}" for h, (n, k, m) in per_class.items()]
     if len(done) >= 2:
         for label, values in (
             ("basin score", [s.metrics.basin_score for s in done]),
