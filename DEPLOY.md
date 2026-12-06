@@ -162,6 +162,10 @@ at the limit, the remaining roads are saved unscored and the next run finishes t
    name `DATABASE_URL`, value the same Supabase URL Render uses.
 2. **Actions > Import OSM roads > Run workflow**. Try `mode = dry-run` first: it writes no
    database and attaches `misrata-roads.geojson` plus a score summary to the run.
+   `roads` picks the classes: `main` (motorway to tertiary, ~7,500 segments, ~730 km in
+   Misrata), `main+unclassified` (~11,900) or `all` (~35,500, adds 2,300 km of residential
+   streets). Both apps download every segment on each refresh, so start with `main`.
+   Don't tick *prune* with a smaller class set than an earlier import: it deletes the rest.
 3. Run again with `mode = import` (leave *replace placeholders* ticked). It applies pending
    migrations, imports, deletes the six sample roads and relinks their reports to the
    nearest real road. If the summary says it stopped at the elevation limit, run it again

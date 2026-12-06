@@ -19,6 +19,11 @@ on:
         type: choice
         options: [dry-run, import]
         default: dry-run
+      roads:
+        description: "Road classes: main (motorway to tertiary), main+unclassified, or all (adds residential)"
+        type: choice
+        options: [main, main+unclassified, all]
+        default: main
       replace_placeholders:
         description: "Delete the hand-made sample roads (import mode)"
         type: boolean
@@ -46,6 +51,8 @@ jobs:
       run:
         shell: bash   # -eo pipefail, so a failing import fails the step despite `| tee`
         working-directory: backend
+    env:
+      MAIN_ROADS: motorway,trunk,primary,secondary,tertiary,motorway_link,trunk_link,primary_link,secondary_link,tertiary_link
     steps:
       - uses: actions/checkout@v4
 
@@ -56,6 +63,14 @@ jobs:
           cache-dependency-path: backend/requirements.txt
 
       - run: pip install -r requirements.txt
+
+      - name: Pick road classes
+        run: |
+          case "${{ inputs.roads }}" in
+            main) echo "HIGHWAYS=$MAIN_ROADS" ;;
+            main+unclassified) echo "HIGHWAYS=$MAIN_ROADS,unclassified" ;;
+            *) echo "HIGHWAYS=$MAIN_ROADS,unclassified,residential,living_street" ;;
+          esac >> "$GITHUB_ENV"
 
       # Elevations fetched by earlier runs, so a dry run's lookups are not spent twice.
       - name: Restore elevation cache
@@ -68,7 +83,7 @@ jobs:
       - name: Dry run
         if: inputs.mode == 'dry-run'
         run: |
-          python -m scripts.import_osm_roads --no-db \
+          python -m scripts.import_osm_roads --no-db --highways "$HIGHWAYS" \
             --budget "${{ inputs.budget }}" \
             --elevation-cache-file elevation-cache.json \
             --save-overpass overpass.json \
@@ -90,7 +105,7 @@ jobs:
             echo "::error::Add the DATABASE_URL repository secret first"; exit 1
           fi
           python migrate.py
-          python -m scripts.import_osm_roads \
+          python -m scripts.import_osm_roads --highways "$HIGHWAYS" \
             --budget "${{ inputs.budget }}" \
             --elevation-cache-file elevation-cache.json \
             ${{ inputs.replace_placeholders && '--replace-placeholders' || '' }} \
