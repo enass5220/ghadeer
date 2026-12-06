@@ -112,7 +112,17 @@ rules. Each app's `public/_headers` file stops browsers from caching `index.html
 service worker, so new builds reach users, and caches the hashed files in `/assets/` for a
 year.
 
-### Vercel instead
+### Vercel instead (one project, both apps)
+
+Import the repository once with the **Root Directory** left at the repository root. The root
+`vercel.json` deploys both apps as Vercel services on one domain: the driver app at `/` and
+the operator app at `/admin`. Requests to `/api/*` are proxied to the Render API, so the apps
+need no `VITE_API_BASE_URL` and the API needs no CORS entry for this domain.
+
+**Update the `/api/(.*)` rewrite in `vercel.json`** if your Render service URL is not
+`https://floodguard-api.onrender.com`.
+
+### Vercel instead (two projects)
 
 Import the repository twice. For each project, set **Root Directory** to `apps/citizen-pwa` or
 `apps/admin-dashboard` and add `VITE_API_BASE_URL`. Each app's `vercel.json` sets the install
