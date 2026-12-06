@@ -120,7 +120,7 @@ the operator app at `/admin`. Requests to `/api/*` are proxied to the Render API
 need no `VITE_API_BASE_URL` and the API needs no CORS entry for this domain.
 
 **Update the `/api/(.*)` rewrite in `vercel.json`** if your Render service URL is not
-`https://floodguard-api.onrender.com`.
+`https://floodguard-api-q254.onrender.com`.
 
 ### Vercel instead (two projects)
 

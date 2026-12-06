@@ -17,7 +17,7 @@
     }
   },
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "https://floodguard-api.onrender.com/api/$1" },
+    { "source": "/api/(.*)", "destination": "https://floodguard-api-q254.onrender.com/api/$1" },
     { "source": "/admin", "destination": { "service": "admin-dashboard" } },
     { "source": "/admin/(.*)", "destination": { "service": "admin-dashboard" } },
     { "source": "/(.*)", "destination": { "service": "citizen-pwa" } }
