@@ -38,7 +38,7 @@ export default defineConfig({
           },
           {
             // Hazards: fresh when online, last known copy when offline.
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/reports/active'),
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/hazards/active'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'hazards',

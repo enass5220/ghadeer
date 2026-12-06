@@ -6,8 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.db import engine
-from app.routers import health, reports, segments, verifications
-from app.scheduler import build_scheduler
+from app.routers import admin, hazards, health, reports, segments, telemetry
+from services.scheduler import build_scheduler
 
 logging.basicConfig(level=logging.INFO)
 
@@ -23,13 +23,20 @@ async def lifespan(_: FastAPI):
     await engine.dispose()
 
 
-app = FastAPI(title="FloodGuard API", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="FloodGuard API", version="0.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origin_list,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["Content-Type", "X-Admin-Key"],
 )
 
-for r in (health.router, segments.router, reports.router, verifications.router):
+for r in (
+    health.router,
+    hazards.router,
+    reports.router,
+    telemetry.router,
+    segments.router,
+    admin.router,
+):
     app.include_router(r, prefix="/api")

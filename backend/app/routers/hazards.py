@@ -1,0 +1,37 @@
+from fastapi import APIRouter, Depends, Query
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import get_session
+from app.queries import report_features, risky_segment_features
+from app.schemas import HazardCollection
+from services.weather import is_raining_now
+
+router = APIRouter(prefix="/hazards", tags=["hazards"])
+
+
+@router.get("/active", response_model=HazardCollection)
+async def active_hazards(
+    vehicle_tier: int | None = Query(
+        None, ge=1, le=3, description="1 low sedan, 2 crossover/SUV, 3 truck/4x4"
+    ),
+    session: AsyncSession = Depends(get_session),
+) -> HazardCollection:
+    """All active flood reports, plus risky road segments while it is raining.
+
+    Segment hazards (basin_risk_score > 75 or ai_flood_probability >= 0.70) are only
+    included when the latest fresh weather observation says it is raining.
+
+    vehicle_tier hides reports that vehicle can drive through: a report is kept when its
+    vehicle_clearance_min is above the tier, or when it is impassable (severity 3).
+    Segment hazards have no measured depth, so they are shown to every tier.
+    """
+    where, params = "TRUE", {}
+    if vehicle_tier is not None:
+        where = "vehicle_clearance_min > :tier OR severity_level = 3"
+        params = {"tier": vehicle_tier}
+    reports = await report_features(session, where, params)
+    raining = await is_raining_now(session)
+    features = reports.features
+    if raining:
+        features = features + (await risky_segment_features(session)).features
+    return HazardCollection(features=features, is_raining=raining)

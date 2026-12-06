@@ -1,8 +1,8 @@
 -- =============================================================================
 -- FloodGuard :: seed_sample_data.sql
 -- -----------------------------------------------------------------------------
--- Sample data for local development and demos. Run AFTER
--- migrations/001_init_postgis.sql. Safe to re-run: fixed ids with
+-- Sample data for local development and demos. Run AFTER all migrations
+-- (001, 002, ...). Safe to re-run: fixed ids with
 -- ON CONFLICT DO NOTHING, and telemetry only inserted when absent.
 --
 -- Setting: a few roads around central Houston, TX (a city with frequent
@@ -63,12 +63,13 @@ SELECT setval(pg_get_serial_sequence('road_segments', 'segment_id'),
 -- -----------------------------------------------------------------------------
 INSERT INTO flood_reports (
     report_id, segment_id, geom, severity_level, vehicle_clearance_min, confidence_score,
-    source_type, confirmations_count, denials_count, created_at, last_confirmed_at, is_active
+    source_type, confirmations_count, denials_count, created_at, last_confirmed_at, is_active,
+    confidence_updated_at
 )
 SELECT r.report_id, r.segment_id, ST_LineInterpolatePoint(s.geom, r.frac),
        r.severity_level, r.vehicle_clearance_min, r.confidence_score, r.source_type,
        r.confirmations_count, r.denials_count,
-       NOW() - r.created_ago, NOW() - r.confirmed_ago, r.is_active
+       NOW() - r.created_ago, NOW() - r.confirmed_ago, r.is_active, NOW() - r.confirmed_ago
 FROM (VALUES
     -- Underpass: stalled cars reported by drivers, confirmed by many, plus the AI flag.
     ('a1f0c3e2-0001-4c1a-9b11-000000000001'::uuid, 1::bigint, 0.50, 3::smallint, 3::smallint, 92.00,

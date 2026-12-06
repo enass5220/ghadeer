@@ -12,7 +12,7 @@
     "build": "npm run build --workspaces",
     "typecheck": "npm run typecheck --workspaces",
     "db:up": "docker compose up -d db",
-    "db:migrate": "psql \"$DATABASE_URL_PSQL\" -v ON_ERROR_STOP=1 -f database/migrations/001_init_postgis.sql",
+    "db:migrate": "for f in database/migrations/*.sql; do psql \"$DATABASE_URL_PSQL\" -v ON_ERROR_STOP=1 -f \"$f\" || exit 1; done",
     "db:seed": "psql \"$DATABASE_URL_PSQL\" -v ON_ERROR_STOP=1 -f database/seed_sample_data.sql"
   },
   "engines": {

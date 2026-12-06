@@ -1,4 +1,4 @@
-"""ORM models mirroring database/migrations/001_init_postgis.sql.
+"""ORM models mirroring database/migrations/*.sql.
 
 The SQL migration is the source of truth for the schema; these models never
 create tables themselves.
@@ -9,7 +9,17 @@ from datetime import datetime
 from decimal import Decimal
 
 from geoalchemy2 import Geometry
-from sqlalchemy import BigInteger, Boolean, ForeignKey, Integer, Numeric, SmallInteger, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Double,
+    ForeignKey,
+    Integer,
+    Numeric,
+    SmallInteger,
+    String,
+    Text,
+)
 from sqlalchemy.dialects.postgresql import JSONB, TIMESTAMP, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql import func
@@ -58,6 +68,9 @@ class FloodReport(Base):
         TIMESTAMP(timezone=True), server_default=func.now()
     )
     is_active: Mapped[bool | None] = mapped_column(Boolean, server_default="true")
+    confidence_updated_at: Mapped[datetime | None] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now()
+    )
 
 
 class UserTelemetry(Base):
@@ -91,3 +104,23 @@ class AIFieldVerification(Base):
         TIMESTAMP(timezone=True), server_default=func.now()
     )
     verified_by: Mapped[str | None] = mapped_column(String(100))
+    report_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("flood_reports.report_id", ondelete="SET NULL")
+    )
+    ready_for_training: Mapped[bool] = mapped_column(Boolean, server_default="true")
+    trained_at: Mapped[datetime | None] = mapped_column(TIMESTAMP(timezone=True))
+
+
+class WeatherObservation(Base):
+    __tablename__ = "weather_observations"
+
+    observation_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    observed_at: Mapped[datetime] = mapped_column(
+        TIMESTAMP(timezone=True), server_default=func.now()
+    )
+    latitude: Mapped[float] = mapped_column(Double, nullable=False)
+    longitude: Mapped[float] = mapped_column(Double, nullable=False)
+    precipitation_mm_h: Mapped[Decimal] = mapped_column(Numeric(6, 2), nullable=False)
+    rain_mm_h: Mapped[Decimal | None] = mapped_column(Numeric(6, 2))
+    soil_moisture_m3m3: Mapped[Decimal | None] = mapped_column(Numeric(5, 3))
+    is_raining: Mapped[bool] = mapped_column(Boolean, nullable=False)

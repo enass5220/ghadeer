@@ -2,19 +2,23 @@ import { type GeoJSONSource, Map as MLMap, NavigationControl } from 'maplibre-gl
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import {
   type Clearance,
-  type HazardProps,
   type Hazards,
+  type ReportHazardProps,
   type Severity,
   fetchHazards,
+  isReport,
+  isSegment,
+  sendTelemetry,
   submitReport,
-  voteReport,
+  verifyReport,
 } from './lib/api'
 import { haversineM } from './lib/geo'
 import { DEFAULT_CENTER, osmRasterStyle } from './lib/mapStyle'
-import { hazardAnnouncement, speak } from './lib/speech'
+import { hazardAnnouncement, segmentAnnouncement, speak } from './lib/speech'
 
 const ALERT_RADIUS_M = 400
 const REFRESH_MS = 60_000
+const TELEMETRY_EVERY_MS = 30_000
 const EMPTY: Hazards = { type: 'FeatureCollection', features: [] }
 
 const CLEARANCE_LABELS: Record<Clearance, string> = { 1: 'Sedan', 2: 'SUV', 3: 'Truck/4x4' }
@@ -39,7 +43,7 @@ export default function App() {
   const [position, setPosition] = useState<[number, number] | null>(null)
   const [audioOn, setAudioOn] = useState(false)
   const [reporting, setReporting] = useState(false)
-  const [selected, setSelected] = useState<HazardProps | null>(null)
+  const [selected, setSelected] = useState<ReportHazardProps | null>(null)
   const [status, setStatus] = useState<string | null>(null)
 
   // Map setup
@@ -54,10 +58,20 @@ export default function App() {
     m.addControl(new NavigationControl({ showCompass: false }), 'top-right')
     m.on('load', () => {
       m.addSource('hazards', { type: 'geojson', data: EMPTY })
+      // Risky road segments (shown while raining): dashed red lines under the pins.
+      m.addLayer({
+        id: 'segment-hazards',
+        type: 'line',
+        source: 'hazards',
+        filter: ['==', ['get', 'hazard_type'], 'segment_risk'],
+        layout: { 'line-cap': 'round' },
+        paint: { 'line-color': '#dc2626', 'line-width': 6, 'line-opacity': 0.7, 'line-dasharray': [2, 1] },
+      })
       m.addLayer({
         id: 'hazards',
         type: 'circle',
         source: 'hazards',
+        filter: ['==', ['get', 'hazard_type'], 'report'],
         paint: {
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 16, 14],
           'circle-color': [
@@ -73,7 +87,7 @@ export default function App() {
       })
       m.on('click', 'hazards', (e) => {
         const f = e.features?.[0]
-        if (f) setSelected(f.properties as unknown as HazardProps)
+        if (f) setSelected(f.properties as unknown as ReportHazardProps)
       })
     })
     map.current = m
@@ -83,12 +97,12 @@ export default function App() {
   // Hazard data
   const refresh = useCallback(async () => {
     try {
-      setHazards(await fetchHazards(clearance, position ?? undefined))
+      setHazards(await fetchHazards(clearance))
       setStatus(null)
     } catch {
       setStatus(navigator.onLine ? 'Could not load hazards' : 'Offline: showing last known hazards')
     }
-  }, [clearance, position])
+  }, [clearance])
 
   useEffect(() => {
     void refresh()
@@ -103,11 +117,20 @@ export default function App() {
 
   useEffect(() => localStorage.setItem('fg.clearance', String(clearance)), [clearance])
 
-  // Location
+  // Location, plus an anonymous speed ping every 30 s while moving (feeds anomaly detection)
+  const lastPing = useRef(0)
   useEffect(() => {
     if (!('geolocation' in navigator)) return
     const id = navigator.geolocation.watchPosition(
-      (p) => setPosition([p.coords.longitude, p.coords.latitude]),
+      (p) => {
+        const here: [number, number] = [p.coords.longitude, p.coords.latitude]
+        setPosition(here)
+        const speed = p.coords.speed // m/s, null when unknown
+        if (speed !== null && Date.now() - lastPing.current > TELEMETRY_EVERY_MS) {
+          lastPing.current = Date.now()
+          void sendTelemetry(here, speed * 3.6)
+        }
+      },
       () => setStatus('Location unavailable: alerts need location access'),
       { enableHighAccuracy: true, maximumAge: 5000 },
     )
@@ -118,12 +141,22 @@ export default function App() {
   useEffect(() => {
     if (!audioOn || !position) return
     for (const f of hazards.features) {
-      const id = f.properties.report_id
-      const d = haversineM(position, f.geometry.coordinates as [number, number])
-      if (d <= ALERT_RADIUS_M && !alerted.current.has(id)) {
-        alerted.current.add(id)
-        speak(hazardAnnouncement(f.properties.severity_level, d))
-        break // one announcement at a time
+      if (isReport(f)) {
+        const id = f.properties.report_id
+        const d = haversineM(position, f.geometry.coordinates as [number, number])
+        if (d <= ALERT_RADIUS_M && !alerted.current.has(id)) {
+          alerted.current.add(id)
+          speak(hazardAnnouncement(f.properties.severity_level, d))
+          break // one announcement at a time
+        }
+      } else if (isSegment(f)) {
+        const id = `segment-${f.properties.segment_id}`
+        const d = Math.min(...f.geometry.coordinates.map((c) => haversineM(position, c as [number, number])))
+        if (d <= ALERT_RADIUS_M && !alerted.current.has(id)) {
+          alerted.current.add(id)
+          speak(segmentAnnouncement(f.properties.road_name, d))
+          break
+        }
       }
     }
   }, [audioOn, position, hazards])
@@ -139,7 +172,7 @@ export default function App() {
     const where = position ?? (map.current?.getCenter().toArray() as [number, number])
     setReporting(false)
     try {
-      await submitReport(where, severity, severity as Clearance)
+      await submitReport(where, severity)
       setStatus('Thanks, report sent')
       void refresh()
     } catch {
@@ -151,7 +184,7 @@ export default function App() {
     if (!selected) return
     setSelected(null)
     try {
-      await voteReport(selected.report_id, confirm)
+      await verifyReport(selected.report_id, confirm ? 'confirm' : 'deny')
       void refresh()
     } catch {
       setStatus('Vote failed')

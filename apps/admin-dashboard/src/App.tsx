@@ -1,7 +1,14 @@
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import { type GeoJSONSource, Map as MLMap, NavigationControl } from 'maplibre-gl'
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
-import { type ReportProps, type SegmentProps, type Verification, api } from './lib/api'
+import {
+  type Overview,
+  type ReportProps,
+  type SegmentProps,
+  UnauthorizedError,
+  adminKey,
+  api,
+} from './lib/api'
 import { DEFAULT_CENTER, osmRasterStyle } from './lib/mapStyle'
 
 type Segments = FeatureCollection<LineString, SegmentProps>
@@ -28,19 +35,26 @@ export default function App() {
   const map = useRef<MLMap | null>(null)
   const [segments, setSegments] = useState<Segments>(EMPTY as unknown as Segments)
   const [reports, setReports] = useState<Reports>(EMPTY as unknown as Reports)
-  const [verifications, setVerifications] = useState<Verification[]>([])
+  const [overview, setOverview] = useState<Overview | null>(null)
   const [selected, setSelected] = useState<SegmentProps | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [needKey, setNeedKey] = useState(() => !adminKey.get())
 
   const refresh = useCallback(async () => {
     try {
-      const [s, r, v] = await Promise.all([api.segments(), api.reports(), api.verifications()])
-      setSegments(s)
-      setReports(r)
-      setVerifications(v)
+      setSegments(await api.segments())
+      if (!adminKey.get()) return
+      const o = await api.overview()
+      setOverview(o)
+      setReports(o.active_reports)
       setError(null)
     } catch (e) {
-      setError(`API unreachable: ${(e as Error).message}`)
+      if (e instanceof UnauthorizedError) {
+        adminKey.clear()
+        setNeedKey(true)
+      } else {
+        setError(`API unreachable: ${(e as Error).message}`)
+      }
     }
   }, [])
 
@@ -124,7 +138,9 @@ export default function App() {
     if (seg) setSelected(seg.properties)
   }
 
-  const anomalies = reports.features.filter((f) => f.properties.source_type === 'traffic_anomaly')
+  const anomalies = overview?.traffic_anomalies.features ?? []
+  const verifications = overview?.recent_verifications ?? []
+  const weather = overview?.weather
   const atRisk = [...segments.features]
     .filter((f) => f.properties.ai_flood_probability >= 0.5)
     .sort((a, b) => b.properties.ai_flood_probability - a.properties.ai_flood_probability)
@@ -137,8 +153,35 @@ export default function App() {
           <p className="text-xs text-slate-400">
             {reports.features.length} active hazards · {atRisk.length} segments at high AI risk
           </p>
+          {weather && (
+            <p className={`mt-1 text-xs ${overview?.is_raining ? 'text-sky-300' : 'text-slate-400'}`}>
+              {overview?.is_raining ? 'Raining' : 'Dry'} · {weather.precipitation_mm_h} mm/h
+              {weather.soil_moisture_m3m3 !== null && ` · soil ${weather.soil_moisture_m3m3} m³/m³`} ·{' '}
+              {weather.is_stale ? 'stale, ' : ''}
+              {minutesAgo(weather.observed_at)}
+            </p>
+          )}
           {error && <p className="mt-2 rounded bg-red-900/60 p-2 text-xs">{error}</p>}
         </header>
+
+        {needKey && (
+          <form
+            className="rounded-lg bg-slate-800 p-3"
+            onSubmit={(e) => {
+              e.preventDefault()
+              const k = new FormData(e.currentTarget).get('key')
+              if (typeof k === 'string' && k) {
+                adminKey.set(k)
+                setNeedKey(false)
+                void refresh()
+              }
+            }}
+          >
+            <label className="mb-1 block text-xs text-slate-400">Admin key</label>
+            <input name="key" type="password" className="mb-2 w-full rounded bg-slate-900 px-2 py-1 text-sm" />
+            <button className="w-full rounded bg-blue-600 py-1 text-sm font-semibold">Unlock</button>
+          </form>
+        )}
 
         {anomalies.length > 0 && (
           <Panel title="Traffic anomaly alerts" accent="border-purple-500">
@@ -175,6 +218,7 @@ export default function App() {
                 {v.actual_verified_state ? 'Flooded' : 'Clear'}
               </span>{' '}
               · segment {v.segment_id} · predicted {v.predicted_risk_score ?? '–'} · {v.verified_by}
+              {v.ready_for_training && <span className="text-slate-500"> · queued for training</span>}
             </div>
           ))}
         </Panel>
@@ -238,9 +282,8 @@ function VerifyPanel({ segment, onClose, onSaved }: { segment: SegmentProps; onC
     setSaving(true)
     localStorage.setItem('fg.operator', by)
     try {
-      await api.verify({
+      await api.fieldVerify({
         segment_id: segment.segment_id,
-        predicted_risk_score: Math.round(segment.ai_flood_probability * 10000) / 100,
         precipitation_1h_mm: p1 ? Number(p1) : null,
         precipitation_24h_mm: p24 ? Number(p24) : null,
         actual_verified_state: flooded,

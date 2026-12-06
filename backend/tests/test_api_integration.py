@@ -1,6 +1,11 @@
-"""Runs against the seeded sample data in database/seed_sample_data.sql."""
+"""API tests against the seeded sample data in database/seed_sample_data.sql."""
 
-UNDERPASS = (-95.37455, 29.74490)  # middle of segment 1
+from sqlalchemy import text
+
+from tests.conftest import ADMIN_HEADERS, set_weather
+
+UNDERPASS = (29.74490, -95.37455)  # (lat, lng) middle of segment 1
+WESTHEIMER = (29.74230, -95.40000)  # segment 4, no active report
 
 
 async def test_health_reports_postgis(client):
@@ -9,80 +14,211 @@ async def test_health_reports_postgis(client):
     assert r.json()["postgis"].startswith("3.")
 
 
-async def test_segments_geojson(client):
-    r = await client.get("/api/segments")
-    assert r.status_code == 200
-    fc = r.json()
-    assert fc["type"] == "FeatureCollection"
-    assert len(fc["features"]) >= 6
-    underpass = next(f for f in fc["features"] if f["properties"]["segment_id"] == 1)
-    assert underpass["geometry"]["type"] == "LineString"
-    assert underpass["properties"]["basin_risk_score"] > 90
+# ---------------------------------------------------------------- hazards
 
 
-async def test_segments_bbox_and_probability_filter(client):
-    r = await client.get("/api/segments", params={"min_probability": 0.5})
-    ids = {f["properties"]["segment_id"] for f in r.json()["features"]}
-    assert ids == {1, 6}
-    r = await client.get("/api/segments", params={"bbox": "-95.38,29.74,-95.37,29.75"})
-    assert {f["properties"]["segment_id"] for f in r.json()["features"]} == {1}
+async def test_hazards_dry_returns_only_reports(client):
+    fc = (await client.get("/api/hazards/active")).json()
+    assert fc["is_raining"] is False
+    assert len(fc["features"]) == 6  # active seed reports
+    assert {f["properties"]["hazard_type"] for f in fc["features"]} == {"report"}
 
 
-async def test_active_reports_near_underpass(client):
-    lon, lat = UNDERPASS
-    r = await client.get("/api/reports/active", params={"lon": lon, "lat": lat, "radius_m": 300})
-    feats = r.json()["features"]
-    assert feats and all(f["properties"]["segment_id"] == 1 for f in feats)
-    assert all(f["properties"]["is_active"] for f in feats)
+async def test_hazards_raining_adds_risky_segments(client, db_session):
+    await set_weather(db_session, precipitation=4.2)
+    fc = (await client.get("/api/hazards/active")).json()
+    assert fc["is_raining"] is True
+    segs = [f for f in fc["features"] if f["properties"]["hazard_type"] == "segment_risk"]
+    # Seed: segment 1 (basin 94.5, AI 0.81) and 6 (basin 81). Segment 2 (68, 0.42) is below.
+    assert {f["properties"]["segment_id"] for f in segs} == {1, 6}
+    assert all(f["geometry"]["type"] == "LineString" for f in segs)
 
 
-async def test_vehicle_clearance_filter(client):
-    everything = (await client.get("/api/reports/active")).json()
-    sedan = (await client.get("/api/reports/active", params={"vehicle_clearance": 1})).json()
-    truck = (await client.get("/api/reports/active", params={"vehicle_clearance": 3})).json()
-    assert len(everything["features"]) == 6  # all active seed reports
-    assert len(truck["features"]) < len(sedan["features"]) < len(everything["features"])
-    assert all(f["properties"]["severity_level"] == 3 for f in truck["features"])
+async def test_hazards_stale_rain_does_not_count(client, db_session):
+    await set_weather(db_session, precipitation=4.2, minutes_ago=120)
+    fc = (await client.get("/api/hazards/active")).json()
+    assert fc["is_raining"] is False
 
 
-async def test_create_report_snaps_to_segment_and_vote(client):
-    lon, lat = UNDERPASS
+async def test_hazards_vehicle_tier_filter(client, db_session):
+    await set_weather(db_session, precipitation=2.0)
+    everything = (await client.get("/api/hazards/active")).json()["features"]
+    sedan = (await client.get("/api/hazards/active?vehicle_tier=1")).json()["features"]
+    truck = (await client.get("/api/hazards/active?vehicle_tier=3")).json()["features"]
+    reports = lambda fs: [f for f in fs if f["properties"]["hazard_type"] == "report"]  # noqa: E731
+    assert len(reports(truck)) < len(reports(sedan)) < len(reports(everything))
+    assert all(f["properties"]["severity_level"] == 3 for f in reports(truck))
+    # Segment hazards are shown to every tier.
+    assert len(truck) - len(reports(truck)) == 2
+
+
+# ---------------------------------------------------------------- reports
+
+
+async def test_report_snaps_within_50m_and_maps_tier(client):
+    lat, lng = UNDERPASS
     r = await client.post(
         "/api/reports",
-        json={"lon": lon + 0.00005, "lat": lat, "severity_level": 2, "vehicle_clearance_min": 2},
+        json={"lat": lat + 0.0003, "lng": lng, "severity_level": 2},  # ~33 m off
     )
     assert r.status_code == 201, r.text
-    report = r.json()
-    assert report["segment_id"] == 1
-    assert report["source_type"] == "crowd_report"
-
-    r = await client.post(f"/api/reports/{report['report_id']}/vote", json={"confirm": True})
-    assert r.json()["confirmations_count"] == 2
-    for _ in range(5):  # retired once denials reach confirmations + 3
-        r = await client.post(f"/api/reports/{report['report_id']}/vote", json={"confirm": False})
-    assert r.json()["is_active"] is False
+    rep = r.json()
+    assert rep["segment_id"] == 1
+    assert rep["confidence_score"] == 75.0
+    assert rep["vehicle_clearance_min"] == 2
+    assert rep["source_type"] == "crowd_report"
 
 
-async def test_report_far_from_roads_has_no_segment(client):
-    r = await client.post("/api/reports", json={"lon": 0, "lat": 0, "severity_level": 1})
+async def test_report_beyond_50m_is_unlinked(client):
+    lat, lng = UNDERPASS
+    r = await client.post(
+        "/api/reports", json={"lat": lat + 0.001, "lng": lng, "severity_level": 3}
+    )
     assert r.status_code == 201
     assert r.json()["segment_id"] is None
+    assert r.json()["vehicle_clearance_min"] == 3
 
 
-async def test_verifications_roundtrip(client):
-    r = await client.get("/api/verifications", params={"segment_id": 1})
-    assert len(r.json()) >= 2
+async def test_verify_confirm_and_deny(client):
+    lat, lng = WESTHEIMER
+    rid = (
+        await client.post("/api/reports", json={"lat": lat, "lng": lng, "severity_level": 1})
+    ).json()["report_id"]
+
+    r = await client.post(f"/api/reports/{rid}/verify", json={"action": "confirm"})
+    assert r.json()["confidence_score"] == 90.0
+    r = await client.post(f"/api/reports/{rid}/verify", json={"action": "confirm"})
+    assert r.json()["confidence_score"] == 100.0  # capped
+
+    for expected in (75.0, 50.0, 25.0):
+        r = await client.post(f"/api/reports/{rid}/verify", json={"action": "deny"})
+        assert r.json()["confidence_score"] == expected and r.json()["is_active"]
+    r = await client.post(f"/api/reports/{rid}/verify", json={"action": "deny"})
+    assert r.json()["confidence_score"] == 0.0 and r.json()["is_active"] is False
+
+    r = await client.post(f"/api/reports/{rid}/verify", json={"action": "confirm"})
+    assert r.status_code == 409
+
+
+async def test_verify_unknown_report_and_bad_action(client):
     r = await client.post(
-        "/api/verifications",
+        "/api/reports/00000000-0000-0000-0000-000000000000/verify", json={"action": "confirm"}
+    )
+    assert r.status_code == 404
+    r = await client.post(
+        "/api/reports/00000000-0000-0000-0000-000000000000/verify", json={"action": "maybe"}
+    )
+    assert r.status_code == 422
+
+
+# ---------------------------------------------------------------- telemetry
+
+
+async def test_telemetry_matches_nearest_segment(client, db_session):
+    lat, lng = UNDERPASS
+    r = await client.post("/api/telemetry", json={"lat": lat, "lng": lng, "speed_kmh": 7.5})
+    assert r.status_code == 202
+    assert r.json() == {"matched": True, "segment_id": 1}
+    n = (
+        await db_session.execute(
+            text(
+                "SELECT COUNT(*) FROM user_telemetry WHERE segment_id = 1 "
+                "AND recorded_speed_kmh = 7.5 AND recorded_at > NOW() - interval '1 minute'"
+            )
+        )
+    ).scalar_one()
+    assert n == 1
+
+
+async def test_telemetry_far_from_roads_is_dropped(client):
+    r = await client.post("/api/telemetry", json={"lat": 0, "lng": 0, "speed_kmh": 30})
+    assert r.json() == {"matched": False, "segment_id": None}
+
+
+# ---------------------------------------------------------------- admin
+
+
+async def test_admin_requires_key(client):
+    assert (await client.get("/api/admin/overview")).status_code == 401
+    r = await client.get("/api/admin/overview", headers={"X-Admin-Key": "wrong"})
+    assert r.status_code == 401
+
+
+async def test_admin_overview(client, db_session):
+    await set_weather(db_session, precipitation=1.5)
+    r = await client.get("/api/admin/overview", headers=ADMIN_HEADERS)
+    assert r.status_code == 200, r.text
+    o = r.json()
+    assert o["is_raining"] is True and o["weather"]["soil_moisture_m3m3"] == 0.35
+    assert len(o["active_reports"]["features"]) == 6
+    assert [f["properties"]["source_type"] for f in o["traffic_anomalies"]["features"]] == [
+        "traffic_anomaly"
+    ]
+    assert {f["properties"]["segment_id"] for f in o["high_probability_segments"]["features"]} == {
+        1
+    }
+    assert len(o["recent_verifications"]) == 8
+
+
+async def test_field_verify_false_alarm_closes_segment_reports(client, db_session):
+    await set_weather(db_session, precipitation=0.8)
+    r = await client.post(
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
+        json={"segment_id": 1, "actual_verified_state": False, "verified_by": "pytest"},
+    )
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert len(body["closed_report_ids"]) == 3 and body["updated_report_ids"] == []
+    v = body["verification"]
+    assert v["ready_for_training"] is True
+    assert v["predicted_risk_score"] == 81.0  # from ai_flood_probability 0.810
+    assert v["precipitation_1h_mm"] == 0.8  # from the latest weather observation
+    active = (
+        await db_session.execute(
+            text("SELECT COUNT(*) FROM flood_reports WHERE segment_id = 1 AND is_active")
+        )
+    ).scalar_one()
+    assert active == 0
+
+
+async def test_field_verify_flooded_confirms_one_report(client, db_session):
+    rid = "a1f0c3e2-0004-4c1a-9b11-000000000004"  # Allen Pkwy, confidence 70
+    r = await client.post(
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
         json={
-            "segment_id": 3,
-            "predicted_risk_score": 40,
-            "actual_verified_state": False,
-            "verified_by": "pytest",
+            "segment_id": 2,
+            "report_id": rid,
+            "actual_verified_state": True,
+            "precipitation_1h_mm": 20,
+            "precipitation_24h_mm": 75,
         },
     )
     assert r.status_code == 201, r.text
+    assert r.json()["updated_report_ids"] == [rid]
+    c = (
+        await db_session.execute(
+            text("SELECT confidence_score FROM flood_reports WHERE report_id = :id"), {"id": rid}
+        )
+    ).scalar_one()
+    assert c == 100
+
+
+async def test_field_verify_validation(client):
     r = await client.post(
-        "/api/verifications", json={"segment_id": 999999, "actual_verified_state": True}
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
+        json={"segment_id": 999999, "actual_verified_state": True},
+    )
+    assert r.status_code == 404
+    r = await client.post(
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
+        json={
+            "segment_id": 3,
+            "report_id": "a1f0c3e2-0004-4c1a-9b11-000000000004",
+            "actual_verified_state": True,
+        },
     )
     assert r.status_code == 422
