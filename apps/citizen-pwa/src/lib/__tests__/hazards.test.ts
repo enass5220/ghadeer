@@ -4,7 +4,7 @@ import { bearingDeg, haversineM, nearestPointOnLine } from '../geo'
 import { isAhead, isUnsafeFor, nextWarning, spokenDistance, warningText } from '../hazards'
 import { offlineHazards, toChronicBasins } from '../offlineCache'
 
-const ME: [number, number] = [-95.37, 29.75]
+const ME: [number, number] = [15.0925, 32.3754]
 // ~0.0036 deg latitude ≈ 400 m north
 const north = (m: number): [number, number] => [ME[0], ME[1] + m / 111_195]
 const south = (m: number): [number, number] => [ME[0], ME[1] - m / 111_195]
@@ -30,11 +30,11 @@ function report(id: string, at: [number, number], severity: 1 | 2 | 3, clearance
 
 const basin: SegmentHazard = {
   type: 'Feature',
-  geometry: { type: 'LineString', coordinates: [[-95.3710, 29.7530], [-95.3690, 29.7530]] },
+  geometry: { type: 'LineString', coordinates: [[15.0915, 32.3784], [15.0935, 32.3784]] },
   properties: {
     hazard_type: 'segment_risk',
     segment_id: 9,
-    road_name: 'Main St Underpass',
+    road_name: 'Coastal Highway underpass',
     basin_risk_score: 94,
     ai_flood_probability: 0.8,
     risk_reason: 'basin',
@@ -61,7 +61,7 @@ describe('geometry', () => {
   it('finds the nearest point on a line', () => {
     const q = nearestPointOnLine(ME, basin.geometry.coordinates as [number, number][])
     expect(q[0]).toBeCloseTo(ME[0], 6)
-    expect(q[1]).toBeCloseTo(29.753, 6)
+    expect(q[1]).toBeCloseTo(32.3784, 6)
   })
 
   it('treats hazards behind the driver as not ahead', () => {
@@ -92,7 +92,7 @@ describe('geofence warnings', () => {
   it('warns about chronic basin segments', () => {
     const w = nextWarning([basin], ME, 0, 3, new Set())
     expect(w?.id).toBe('segment-9')
-    expect(warningText(w!)).toContain('Main St Underpass')
+    expect(warningText(w!)).toContain('Coastal Highway underpass')
   })
 
   it('rounds spoken distances to 50 m', () => {

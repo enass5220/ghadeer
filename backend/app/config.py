@@ -18,9 +18,9 @@ class Settings(BaseSettings):
     # Left empty, every admin request is refused.
     admin_api_key: str = ""
 
-    # City centre polled for weather.
-    city_center_lat: float = 29.7604
-    city_center_lon: float = -95.3698
+    # City centre polled for weather: Misrata, Libya.
+    city_center_lat: float = 32.3754
+    city_center_lon: float = 15.0925
 
     # Map matching: reports and telemetry link to the nearest segment within this distance.
     snap_distance_m: float = 50.0

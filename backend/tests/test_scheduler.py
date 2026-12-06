@@ -73,7 +73,7 @@ async def _anomaly_reports(session, segment_id):
 
 
 async def test_anomaly_creates_report_when_raining(db_session):
-    # Segment 4 (Westheimer, baseline 50) has no active report. 3 pings averaging 5 km/h.
+    # Segment 4 (Tripoli Street, baseline 50) has no active report. 3 pings averaging 5 km/h.
     await db_session.execute(text("DELETE FROM user_telemetry"))
     await _pings(db_session, 4, [4.0, 5.0, 6.0])
     flagged = await run_traffic_anomaly_check(db_session, is_raining=True)
@@ -118,7 +118,7 @@ async def _report(session, confidence, hours_ago):
                 """
                 INSERT INTO flood_reports (segment_id, geom, severity_level, confidence_score,
                     source_type, last_confirmed_at, confidence_updated_at)
-                VALUES (4, ST_SetSRID(ST_MakePoint(-95.40, 29.7423), 4326), 2, :c,
+                VALUES (4, ST_SetSRID(ST_MakePoint(15.0900, 32.3752), 4326), 2, :c,
                     'crowd_report', NOW() - make_interval(hours => :h),
                     NOW() - make_interval(hours => :h))
                 RETURNING report_id

@@ -21,6 +21,6 @@ export const osmRasterStyle: StyleSpecification = {
 }
 
 export const DEFAULT_CENTER: [number, number] = [
-  Number(import.meta.env.VITE_MAP_CENTER_LON ?? -95.3698),
-  Number(import.meta.env.VITE_MAP_CENTER_LAT ?? 29.7604),
+  Number(import.meta.env.VITE_MAP_CENTER_LON ?? 15.0925),
+  Number(import.meta.env.VITE_MAP_CENTER_LAT ?? 32.3754),
 ]

@@ -56,8 +56,8 @@ adds the 24-hour rainfall total. Tables:
 | `weather_observations` | One row per Open-Meteo poll; the latest fresh row decides "is it raining" |
 
 Every geometry column has a GIST index (plus a partial GIST index on active reports).
-`database/seed_sample_data.sql` loads six Houston road segments (including a 5.7 m deep
-underpass sag), seven reports, an hour of telemetry showing a slowdown at the underpass, and
+`database/seed_sample_data.sql` loads six illustrative road segments in Misrata, Libya
+(including a 5.7 m deep coastal-highway underpass sag and a wadi ford), seven reports, an hour of telemetry showing a slowdown at the underpass, and
 eight verifications. It is safe to re-run.
 
 ## API (prefix `/api`)

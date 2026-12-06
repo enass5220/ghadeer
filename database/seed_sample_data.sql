@@ -5,9 +5,10 @@
 -- (001, 002, ...). Safe to re-run: fixed ids with
 -- ON CONFLICT DO NOTHING, and telemetry only inserted when absent.
 --
--- Setting: a few roads around central Houston, TX (a city with frequent
--- flash-flooded underpasses). Coordinates and elevations are illustrative,
--- not surveyed values.
+-- Setting: a few roads around Misrata, Libya (Mediterranean coast, ~5-20 m above sea
+-- level). Winter cloudbursts overwhelm drainage, so underpasses, wadi crossings and the
+-- low seafront pond quickly. Road names, coordinates and elevations are illustrative
+-- placements for testing, not surveyed values or a record of real flood events.
 -- =============================================================================
 
 BEGIN;
@@ -19,39 +20,39 @@ INSERT INTO road_segments (
     segment_id, road_name, geom, elevation_profile,
     min_elevation, max_elevation, baseline_speed_kmh, basin_risk_score, ai_flood_probability
 ) VALUES
--- 1. Steep underpass basin: drops ~5.7 m into a sag under the freeway, then climbs back out.
-(1, 'Main St Underpass (US-59 crossing)',
-    ST_GeomFromText('LINESTRING(-95.37520 29.74560, -95.37455 29.74490, -95.37390 29.74420)', 4326),
-    '[{"dist_m":0,"elevation_m":14.90},{"dist_m":40,"elevation_m":13.20},{"dist_m":70,"elevation_m":11.10},
-      {"dist_m":100,"elevation_m":9.20},{"dist_m":130,"elevation_m":10.80},{"dist_m":160,"elevation_m":12.90},
-      {"dist_m":200,"elevation_m":14.70}]'::jsonb,
-    9.20, 14.90, 40.0, 94.50, 0.810),
--- 2. Bayou-side parkway that floods when the channel overtops.
-(2, 'Allen Pkwy (Buffalo Bayou frontage)',
-    ST_GeomFromText('LINESTRING(-95.38900 29.76050, -95.38500 29.76080, -95.38100 29.76120, -95.37700 29.76140)', 4326),
-    '[{"dist_m":0,"elevation_m":12.40},{"dist_m":390,"elevation_m":11.60},{"dist_m":780,"elevation_m":11.30},
-      {"dist_m":1165,"elevation_m":11.90}]'::jsonb,
-    11.30, 12.40, 55.0, 68.00, 0.420),
--- 3. Shallow dip at an intersection.
-(3, 'Kirby Dr at Bissonnet St',
-    ST_GeomFromText('LINESTRING(-95.41870 29.72480, -95.41860 29.72250, -95.41850 29.72020)', 4326),
-    '[{"dist_m":0,"elevation_m":15.10},{"dist_m":255,"elevation_m":13.60},{"dist_m":510,"elevation_m":14.80}]'::jsonb,
-    13.60, 15.10, 50.0, 52.00, 0.270),
--- 4. Ordinary arterial, mild risk.
-(4, 'Westheimer Rd',
-    ST_GeomFromText('LINESTRING(-95.40500 29.74230, -95.40000 29.74230, -95.39500 29.74240)', 4326),
-    '[{"dist_m":0,"elevation_m":16.20},{"dist_m":485,"elevation_m":15.90},{"dist_m":967,"elevation_m":16.00}]'::jsonb,
-    15.90, 16.20, 50.0, 12.00, 0.040),
--- 5. Elevated, well-drained section: a safe detour candidate.
-(5, 'Memorial Dr (elevated section)',
-    ST_GeomFromText('LINESTRING(-95.39800 29.76350, -95.39300 29.76330, -95.38800 29.76300)', 4326),
-    '[{"dist_m":0,"elevation_m":19.80},{"dist_m":485,"elevation_m":20.40},{"dist_m":969,"elevation_m":20.10}]'::jsonb,
-    19.80, 20.40, 60.0, 4.00, 0.010),
--- 6. Low-water crossing east of downtown.
-(6, 'Harrisburg Blvd low-water crossing',
-    ST_GeomFromText('LINESTRING(-95.34200 29.74100, -95.33950 29.73980, -95.33700 29.73860)', 4326),
-    '[{"dist_m":0,"elevation_m":10.60},{"dist_m":276,"elevation_m":8.40},{"dist_m":552,"elevation_m":10.20}]'::jsonb,
-    8.40, 10.60, 45.0, 81.00, 0.740)
+-- 1. Steep underpass basin: the coastal highway dips ~5.7 m under the Airport Road junction.
+(1, 'Coastal Highway underpass (Airport Road junction)',
+    ST_GeomFromText('LINESTRING(15.06900 32.35670, 15.07000 32.35600, 15.07100 32.35530)', 4326),
+    '[{"dist_m":0,"elevation_m":12.40},{"dist_m":50,"elevation_m":10.70},{"dist_m":90,"elevation_m":8.60},
+      {"dist_m":122,"elevation_m":6.70},{"dist_m":155,"elevation_m":8.30},{"dist_m":195,"elevation_m":10.40},
+      {"dist_m":244,"elevation_m":12.20}]'::jsonb,
+    6.70, 12.40, 40.0, 94.50, 0.810),
+-- 2. Low seafront road: runoff ponds where it cannot drain to the sea.
+(2, 'Corniche Road (seafront section)',
+    ST_GeomFromText('LINESTRING(15.10000 32.38500, 15.10600 32.38300, 15.11200 32.38050, 15.11800 32.37800)', 4326),
+    '[{"dist_m":0,"elevation_m":3.20},{"dist_m":606,"elevation_m":2.40},{"dist_m":1234,"elevation_m":2.10},
+      {"dist_m":1862,"elevation_m":2.90}]'::jsonb,
+    2.10, 3.20, 55.0, 68.00, 0.420),
+-- 3. Shallow dip at a roundabout.
+(3, 'Benghazi Street dip (roundabout)',
+    ST_GeomFromText('LINESTRING(15.09800 32.37000, 15.10000 32.36800, 15.10200 32.36600)', 4326),
+    '[{"dist_m":0,"elevation_m":9.80},{"dist_m":291,"elevation_m":8.30},{"dist_m":582,"elevation_m":9.50}]'::jsonb,
+    8.30, 9.80, 50.0, 52.00, 0.270),
+-- 4. Main city-centre thoroughfare, mild risk.
+(4, 'Tripoli Street (city centre)',
+    ST_GeomFromText('LINESTRING(15.08500 32.37450, 15.09000 32.37520, 15.09500 32.37580)', 4326),
+    '[{"dist_m":0,"elevation_m":11.20},{"dist_m":476,"elevation_m":10.90},{"dist_m":950,"elevation_m":11.00}]'::jsonb,
+    10.90, 11.20, 50.0, 12.00, 0.040),
+-- 5. Raised ring-road section: a safe detour candidate.
+(5, 'Ring Road (raised section)',
+    ST_GeomFromText('LINESTRING(15.08000 32.36500, 15.08500 32.36400, 15.09000 32.36300)', 4326),
+    '[{"dist_m":0,"elevation_m":17.80},{"dist_m":483,"elevation_m":18.40},{"dist_m":965,"elevation_m":18.10}]'::jsonb,
+    17.80, 18.40, 60.0, 4.00, 0.010),
+-- 6. Wadi ford west of the centre: dry most of the year, a torrent after cloudbursts.
+(6, 'Wadi crossing (Zawiyat al-Mahjoub road)',
+    ST_GeomFromText('LINESTRING(15.03000 32.39500, 15.03250 32.39400, 15.03500 32.39300)', 4326),
+    '[{"dist_m":0,"elevation_m":7.60},{"dist_m":260,"elevation_m":5.40},{"dist_m":519,"elevation_m":7.20}]'::jsonb,
+    5.40, 7.60, 45.0, 81.00, 0.740)
 ON CONFLICT (segment_id) DO NOTHING;
 
 -- Keep the BIGSERIAL in step with the explicit ids above.
@@ -79,16 +80,16 @@ FROM (VALUES
         'ai_prediction', 0, 0, interval '70 minutes', interval '10 minutes', TRUE),
     ('a1f0c3e2-0003-4c1a-9b11-000000000003'::uuid, 1::bigint, 0.52, 2::smallint, 2::smallint, 74.00,
         'traffic_anomaly', 0, 0, interval '35 minutes', interval '6 minutes', TRUE),
-    -- Bayou parkway: curb-high water, sedans at risk.
+    -- Seafront: curb-high water, sedans at risk.
     ('a1f0c3e2-0004-4c1a-9b11-000000000004'::uuid, 2::bigint, 0.62, 2::smallint, 2::smallint, 70.00,
         'crowd_report', 5, 1, interval '30 minutes', interval '9 minutes', TRUE),
-    -- Kirby dip: splashing only.
+    -- Roundabout dip: splashing only.
     ('a1f0c3e2-0005-4c1a-9b11-000000000005'::uuid, 3::bigint, 0.49, 1::smallint, 1::smallint, 58.00,
         'crowd_report', 2, 0, interval '20 minutes', interval '15 minutes', TRUE),
-    -- Low-water crossing: known historical basin.
+    -- Wadi ford: known historical basin.
     ('a1f0c3e2-0006-4c1a-9b11-000000000006'::uuid, 6::bigint, 0.50, 2::smallint, 2::smallint, 66.00,
         'historical_basin', 1, 0, interval '2 hours', interval '2 hours', TRUE),
-    -- Stale, debunked report on Westheimer (kept for history, no longer active).
+    -- Stale, debunked report on Tripoli Street (kept for history, no longer active).
     ('a1f0c3e2-0007-4c1a-9b11-000000000007'::uuid, 4::bigint, 0.30, 1::smallint, 1::smallint, 22.00,
         'crowd_report', 1, 6, interval '1 day 3 hours', interval '1 day 3 hours', FALSE)
 ) AS r(report_id, segment_id, frac, severity_level, vehicle_clearance_min, confidence_score,
@@ -98,7 +99,7 @@ ON CONFLICT (report_id) DO NOTHING;
 
 -- -----------------------------------------------------------------------------
 -- Telemetry: one sample per segment every 5 minutes for the last hour.
--- The underpass (1) and the low-water crossing (6) show a sharp slowdown,
+-- The underpass (1) and the wadi crossing (6) show a sharp slowdown,
 -- which is what the traffic-anomaly detector looks for.
 -- -----------------------------------------------------------------------------
 INSERT INTO user_telemetry (segment_id, recorded_speed_kmh, recorded_at)
@@ -129,7 +130,7 @@ INSERT INTO ai_field_verifications (
         'Ponding about 25 cm deep in the right lane during the last storm.',
         NOW() - interval '9 days', 'ops.desk.bravo'),
     ('b2e1d4f3-0003-4d2b-8c22-000000000003', 2, 61.00, 22.70, 80.30, TRUE,
-        'Bayou overtopped the frontage near the trailhead. Westbound closed.',
+        'Runoff ponded across both lanes of the seafront section. Eastbound closed.',
         NOW() - interval '9 days', 'ops.desk.alpha'),
     ('b2e1d4f3-0004-4d2b-8c22-000000000004', 3, 47.00, 9.80, 31.00, FALSE,
         'Wet pavement only, drains keeping up. False alarm.',
@@ -138,13 +139,13 @@ INSERT INTO ai_field_verifications (
         'Crowd report was a broken water main, not stormwater. Cleared.',
         NOW() - interval '1 day 2 hours', 'ops.desk.bravo'),
     ('b2e1d4f3-0006-4d2b-8c22-000000000006', 6, 77.00, 33.60, 88.90, TRUE,
-        'Crossing gauge at 0.4 m, impassable for sedans.',
+        'Wadi running across the ford at about 0.4 m, impassable for sedans.',
         NOW() - interval '2 days', 'field.unit.03'),
     ('b2e1d4f3-0007-4d2b-8c22-000000000007', 5, 8.00, 30.20, 85.00, FALSE,
-        'Elevated section dry, confirmed as detour route.',
+        'Raised section dry, confirmed as detour route.',
         NOW() - interval '35 minutes', 'field.unit.07'),
     ('b2e1d4f3-0008-4d2b-8c22-000000000008', 6, 54.00, 6.30, 19.70, FALSE,
-        'Light rain, crossing clear. Model over-predicted after a dry week.',
+        'Light rain, wadi dry. Model over-predicted after a dry week.',
         NOW() - interval '21 days', 'ops.desk.alpha')
 ON CONFLICT (verification_id) DO NOTHING;
 

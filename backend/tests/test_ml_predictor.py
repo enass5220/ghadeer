@@ -62,7 +62,7 @@ async def test_scores_all_segments_by_terrain_and_rain(trained_model, db_session
     n = await ml_predictor.score_segments(db_session, ml_predictor.RainInputs(45, 140, 0.45))
     assert n == 6
     storm = await _probs(db_session)
-    # Underpass basin (1) floods before the elevated Memorial Dr section (5).
+    # Underpass basin (1) floods before the raised ring-road section (5).
     assert storm[1] > 0.7 and storm[5] < storm[1]
     await ml_predictor.score_segments(db_session, ml_predictor.RainInputs(0.4, 1.0, 0.12))
     drizzle = await _probs(db_session)

@@ -4,8 +4,8 @@ from sqlalchemy import text
 
 from tests.conftest import ADMIN_HEADERS, set_weather
 
-UNDERPASS = (29.74490, -95.37455)  # (lat, lng) middle of segment 1
-WESTHEIMER = (29.74230, -95.40000)  # segment 4, no active report
+UNDERPASS = (32.35600, 15.07000)  # (lat, lng) middle of segment 1
+TRIPOLI_ST = (32.37520, 15.09000)  # segment 4, no active report
 
 
 async def test_health_reports_postgis(client):
@@ -80,7 +80,7 @@ async def test_report_beyond_50m_is_unlinked(client):
 
 
 async def test_verify_confirm_and_deny(client):
-    lat, lng = WESTHEIMER
+    lat, lng = TRIPOLI_ST
     rid = (
         await client.post("/api/reports", json={"lat": lat, "lng": lng, "severity_level": 1})
     ).json()["report_id"]
@@ -246,7 +246,7 @@ async def test_field_verify_false_alarm_closes_segment_reports(client, db_sessio
 
 
 async def test_field_verify_flooded_confirms_one_report(client, db_session):
-    rid = "a1f0c3e2-0004-4c1a-9b11-000000000004"  # Allen Pkwy, confidence 70
+    rid = "a1f0c3e2-0004-4c1a-9b11-000000000004"  # Corniche seafront, confidence 70
     r = await client.post(
         "/api/admin/field-verify",
         headers=ADMIN_HEADERS,

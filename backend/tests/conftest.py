@@ -70,7 +70,7 @@ async def set_weather(session: AsyncSession, precipitation: float, minutes_ago: 
             """
             INSERT INTO weather_observations (observed_at, latitude, longitude,
                 precipitation_mm_h, rain_mm_h, soil_moisture_m3m3, is_raining)
-            VALUES (NOW() - make_interval(mins => :ago), 29.76, -95.37, :p, :p, 0.35, :raining)
+            VALUES (NOW() - make_interval(mins => :ago), 32.3754, 15.0925, :p, :p, 0.35, :raining)
             """
         ),
         {"p": precipitation, "ago": minutes_ago, "raining": precipitation > 0},

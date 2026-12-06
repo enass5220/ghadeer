@@ -52,7 +52,7 @@ def test_basin_invalid_input(elev, length, neigh):
 
 
 def test_sample_line_spacing_and_ends():
-    coords = [(-95.37520, 29.74560), (-95.37455, 29.74490), (-95.37390, 29.74420)]
+    coords = [(15.06900, 32.35670), (15.07000, 32.35600), (15.07100, 32.35530)]
     samples = sample_line(coords, spacing_m=20)
     total = haversine_m(coords[0], coords[1]) + haversine_m(coords[1], coords[2])
     assert samples[0] == (0.0, coords[0])
@@ -63,7 +63,7 @@ def test_sample_line_spacing_and_ends():
 
 
 def test_ring_points_radius():
-    center = (-95.37, 29.76)
+    center = (15.0925, 32.3754)
     for p in ring_points(center, 150, 8):
         assert haversine_m(center, p) == pytest.approx(150, rel=0.01)
 
@@ -91,7 +91,7 @@ async def test_fetch_elevations_chunks_by_100():
 
 async def test_score_segment_on_synthetic_bowl():
     # A bowl 6 m deep centred on the segment's midpoint; flat 15 m terrain around it.
-    coords = [(-95.37520, 29.74560), (-95.37390, 29.74420)]
+    coords = [(15.06900, 32.35670), (15.07100, 32.35530)]
     mid = ((coords[0][0] + coords[1][0]) / 2, (coords[0][1] + coords[1][1]) / 2)
 
     def terrain(lon, lat):
@@ -100,9 +100,10 @@ async def test_score_segment_on_synthetic_bowl():
 
     transport, _ = _elevation_transport(terrain)
     result = await score_segment_coords(coords, transport=transport)
-    assert result.min_elevation == pytest.approx(9.0, abs=0.2)
+    # The bowl bottom falls between 20 m samples, so the lowest sample sits slightly higher.
+    assert result.min_elevation == pytest.approx(9.0, abs=0.7)
     assert result.neighborhood_avg_m == pytest.approx(15.0)
-    assert result.metrics.depression_depth == pytest.approx(6.0, abs=0.2)
+    assert result.metrics.depression_depth == pytest.approx(6.0, abs=0.7)
     assert result.profile[0]["dist_m"] == 0.0
     expected = 0.7 * result.metrics.depression_depth + 30 * result.metrics.steepness_ratio
     assert result.metrics.basin_score == pytest.approx(expected, abs=0.01)
