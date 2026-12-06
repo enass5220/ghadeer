@@ -1,0 +1,21 @@
+{
+  "name": "floodguard",
+  "private": true,
+  "description": "FloodGuard: $0-infrastructure flood hazard warning and prediction system",
+  "workspaces": [
+    "apps/citizen-pwa",
+    "apps/admin-dashboard"
+  ],
+  "scripts": {
+    "dev:citizen": "npm run dev -w apps/citizen-pwa",
+    "dev:admin": "npm run dev -w apps/admin-dashboard",
+    "build": "npm run build --workspaces",
+    "typecheck": "npm run typecheck --workspaces",
+    "db:up": "docker compose up -d db",
+    "db:migrate": "psql \"$DATABASE_URL_PSQL\" -v ON_ERROR_STOP=1 -f database/migrations/001_init_postgis.sql",
+    "db:seed": "psql \"$DATABASE_URL_PSQL\" -v ON_ERROR_STOP=1 -f database/seed_sample_data.sql"
+  },
+  "engines": {
+    "node": ">=20.19"
+  }
+}

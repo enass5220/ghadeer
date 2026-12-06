@@ -1,0 +1,16 @@
+# Local PostGIS for development. Migrations and seed run automatically on first start.
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-floodguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-floodguard}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./database/migrations/001_init_postgis.sql:/docker-entrypoint-initdb.d/001_init_postgis.sql:ro
+      - ./database/seed_sample_data.sql:/docker-entrypoint-initdb.d/900_seed_sample_data.sql:ro
+volumes:
+  pgdata:
