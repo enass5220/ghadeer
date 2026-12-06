@@ -1,4 +1,9 @@
-import type { StyleSpecification } from 'maplibre-gl'
+import { type StyleSpecification, setWorkerUrl } from 'maplibre-gl'
+// MapLibre loads its worker from a file next to its own module, which no longer exists
+// once Vite bundles the library. Point it at the worker file Vite emits instead.
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
+
+setWorkerUrl(workerUrl)
 
 /** Free OpenStreetMap raster tiles. Attribution is required by the OSM tile policy. */
 export const osmRasterStyle: StyleSpecification = {

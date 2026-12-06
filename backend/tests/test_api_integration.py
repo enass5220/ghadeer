@@ -154,10 +154,73 @@ async def test_admin_overview(client, db_session):
     assert [f["properties"]["source_type"] for f in o["traffic_anomalies"]["features"]] == [
         "traffic_anomaly"
     ]
-    assert {f["properties"]["segment_id"] for f in o["high_probability_segments"]["features"]} == {
-        1
-    }
+    high = {f["properties"]["segment_id"] for f in o["high_probability_segments"]["features"]}
+    assert high == {1, 6}
+    # Segment 1 was field-checked 25 minutes ago, so only 6 still needs verification.
+    queue = [f["properties"]["segment_id"] for f in o["needs_verification_segments"]["features"]]
+    assert queue == [6]
     assert len(o["recent_verifications"]) == 8
+    assert o["stats"] == {
+        "rainfall_mm_h": 1.5,
+        "active_hazards": 6,
+        "unverified_ai_alerts": 2,
+        "ground_truth_samples": 8,
+        "samples_ready_for_training": 8,
+    }
+
+
+async def test_admin_overview_without_fresh_weather(client):
+    o = (await client.get("/api/admin/overview", headers=ADMIN_HEADERS)).json()
+    assert o["weather"] is None and o["stats"]["rainfall_mm_h"] is None
+
+
+async def test_field_verify_flooded_confirms_anomaly_and_clears_queue(client):
+    r = await client.post(
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
+        json={"segment_id": 6, "actual_verified_state": True},
+    )
+    assert r.status_code == 201
+    r = await client.post(
+        "/api/admin/field-verify",
+        headers=ADMIN_HEADERS,
+        json={
+            "segment_id": 1,
+            "report_id": "a1f0c3e2-0003-4c1a-9b11-000000000003",
+            "actual_verified_state": True,
+        },
+    )
+    assert r.status_code == 201
+    o = (await client.get("/api/admin/overview", headers=ADMIN_HEADERS)).json()
+    assert o["traffic_anomalies"]["features"] == []  # confirmed now
+    assert o["needs_verification_segments"]["features"] == []
+    assert o["stats"]["unverified_ai_alerts"] == 0
+    assert o["stats"]["ground_truth_samples"] == 10
+
+
+async def test_force_close_report(client):
+    rid = "a1f0c3e2-0005-4c1a-9b11-000000000005"
+    r = await client.post(f"/api/admin/reports/{rid}/close", headers=ADMIN_HEADERS)
+    assert r.status_code == 200 and r.json()["is_active"] is False
+    fc = (await client.get("/api/hazards/active")).json()
+    assert rid not in {f["properties"].get("report_id") for f in fc["features"]}
+    r = await client.post(
+        "/api/admin/reports/00000000-0000-0000-0000-000000000000/close", headers=ADMIN_HEADERS
+    )
+    assert r.status_code == 404
+    r = await client.post(f"/api/admin/reports/{rid}/close")
+    assert r.status_code == 401
+
+
+async def test_verification_history_paging(client):
+    page = (
+        await client.get("/api/admin/verifications?limit=3&offset=0", headers=ADMIN_HEADERS)
+    ).json()
+    assert page["total"] == 8 and len(page["items"]) == 3
+    times = [v["verified_at"] for v in page["items"]]
+    assert times == sorted(times, reverse=True)
+    seg = (await client.get("/api/admin/verifications?segment_id=1", headers=ADMIN_HEADERS)).json()
+    assert seg["total"] == 2
 
 
 async def test_field_verify_false_alarm_closes_segment_reports(client, db_session):

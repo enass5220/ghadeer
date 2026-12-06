@@ -10,5 +10,6 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 *.egg-info/
-ml-pipeline/artifacts/
+ml-pipeline/models/*.json
+ml-pipeline/data/
 .DS_Store

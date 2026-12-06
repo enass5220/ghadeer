@@ -9,6 +9,8 @@ import os
 
 os.environ.setdefault("SCHEDULER_ENABLED", "false")
 os.environ["ADMIN_API_KEY"] = "test-admin-key"
+# Tests choose their own model; never pick up one trained locally.
+os.environ["MODEL_PATH"] = "/nonexistent/flood_xgb_latest.json"
 if "TEST_DATABASE_URL" in os.environ:
     os.environ["DATABASE_URL"] = os.environ["TEST_DATABASE_URL"]
 

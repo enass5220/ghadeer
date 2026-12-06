@@ -79,6 +79,7 @@ class WeatherStatus(BaseModel):
     precipitation_mm_h: float
     rain_mm_h: float | None
     soil_moisture_m3m3: float | None
+    precipitation_24h_mm: float | None = None
     is_raining: bool
     is_stale: bool
 
@@ -97,13 +98,52 @@ class VerificationOut(BaseModel):
     ready_for_training: bool
 
 
+class AdminStats(BaseModel):
+    rainfall_mm_h: float | None
+    active_hazards: int
+    unverified_ai_alerts: int
+    ground_truth_samples: int
+    samples_ready_for_training: int
+
+
+class ModelInfo(BaseModel):
+    loaded: bool
+    model_path: str
+    trained_at: str | None = None
+    training_samples_count: int | None = None
+    real_samples_count: int | None = None
+    f1_score: float | None = None
+    precision: float | None = None
+    recall: float | None = None
+    feature_importances: dict[str, float] | None = None
+    error: str | None = None
+
+
+class RetrainResult(BaseModel):
+    model: ModelInfo
+    segments_rescored: int
+    log_tail: str
+
+
 class AdminOverview(BaseModel):
     weather: WeatherStatus | None
     is_raining: bool
+    stats: AdminStats
     active_reports: FeatureCollection
-    traffic_anomalies: FeatureCollection
+    traffic_anomalies: FeatureCollection = Field(
+        description="Unconfirmed traffic anomaly reports awaiting field confirmation"
+    )
     high_probability_segments: FeatureCollection
+    needs_verification_segments: FeatureCollection = Field(
+        description="AI probability >= 0.70 and no field check in the last 6 hours"
+    )
     recent_verifications: list[VerificationOut]
+    model: ModelInfo
+
+
+class VerificationPage(BaseModel):
+    items: list[VerificationOut]
+    total: int
 
 
 class FieldVerifyCreate(BaseModel):

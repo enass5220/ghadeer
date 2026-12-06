@@ -18,6 +18,10 @@ def test_routes_registered():
         "/api/admin/overview",
         "/api/admin/field-verify",
         "/api/segments",
+        "/api/admin/model",
+        "/api/admin/retrain-model",
+        "/api/admin/verifications",
+        "/api/admin/reports/{report_id}/close",
     } <= paths
 
 

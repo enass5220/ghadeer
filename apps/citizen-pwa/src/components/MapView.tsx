@@ -1,0 +1,223 @@
+import type { FeatureCollection } from 'geojson'
+import {
+  type GeoJSONSource,
+  type MapLayerMouseEvent,
+  Map as MLMap,
+  Marker,
+  NavigationControl,
+} from 'maplibre-gl'
+import { type RefObject, useEffect, useRef } from 'react'
+import type { Hazard, Tier } from '../lib/api'
+import type { LngLat } from '../lib/geo'
+import {
+  SEVERITY,
+  UNCONFIRMED_COLOR,
+  hazardId,
+  isUnconfirmedSource,
+  isUnsafeFor,
+} from '../lib/hazards'
+import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
+
+interface Props {
+  hazards: Hazard[]
+  tier: Tier
+  position: LngLat | null
+  /** When set, a draggable report pin is shown at this location. */
+  reportPin: LngLat | null
+  onReportPinMove: (p: LngLat) => void
+  onSelect: (id: string) => void
+  followToken: number
+  /** Filled with a function returning the current map centre. */
+  centerRef?: RefObject<(() => LngLat) | null>
+}
+
+const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
+
+/** Flatten styling decisions into feature properties so the paint expressions stay simple. */
+function styled(hazards: Hazard[], tier: Tier): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: hazards.map((h) => {
+      const report = h.properties.hazard_type === 'report' ? h.properties : null
+      const unconfirmed = report ? isUnconfirmedSource(report.source_type) : false
+      return {
+        ...h,
+        properties: {
+          ...h.properties,
+          hid: hazardId(h),
+          unsafe: isUnsafeFor(h, tier),
+          unconfirmed,
+          color: unconfirmed ? UNCONFIRMED_COLOR : report ? SEVERITY[report.severity_level].color : '#dc2626',
+        },
+      }
+    }),
+  }
+}
+
+export default function MapView({
+  hazards,
+  tier,
+  position,
+  reportPin,
+  onReportPinMove,
+  onSelect,
+  followToken,
+  centerRef,
+}: Props) {
+  const el = useRef<HTMLDivElement>(null)
+  const map = useRef<MLMap | null>(null)
+  const ready = useRef(false)
+  const pin = useRef<Marker | null>(null)
+  const centeredOnce = useRef(false)
+  const onSelectRef = useRef(onSelect)
+  onSelectRef.current = onSelect
+  const onPinMoveRef = useRef(onReportPinMove)
+  onPinMoveRef.current = onReportPinMove
+  const latestData = useRef<FeatureCollection>(EMPTY)
+
+  useEffect(() => {
+    if (!el.current) return
+    const m = new MLMap({
+      container: el.current,
+      style: osmRasterStyle,
+      center: DEFAULT_CENTER,
+      zoom: 14,
+      attributionControl: { compact: true },
+    })
+    m.addControl(new NavigationControl({ showCompass: false }), 'bottom-right')
+
+    let raf = 0
+    m.on('load', () => {
+      m.addSource('hazards', { type: 'geojson', data: latestData.current })
+      m.addSource('me', { type: 'geojson', data: EMPTY })
+
+      // Flood-prone road segments (shown while raining, or offline in a storm).
+      m.addLayer({
+        id: 'segments',
+        type: 'line',
+        source: 'hazards',
+        filter: ['==', ['get', 'hazard_type'], 'segment_risk'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#dc2626', 'line-width': 7, 'line-opacity': 0.55, 'line-dasharray': [1.5, 1] },
+      })
+      // Pulsing halo behind unconfirmed (traffic anomaly / AI) pins.
+      m.addLayer({
+        id: 'pulse',
+        type: 'circle',
+        source: 'hazards',
+        filter: ['all', ['==', ['get', 'hazard_type'], 'report'], ['get', 'unconfirmed']],
+        paint: { 'circle-color': UNCONFIRMED_COLOR, 'circle-radius': 14, 'circle-opacity': 0.35, 'circle-blur': 0.4 },
+      })
+      m.addLayer({
+        id: 'pins',
+        type: 'circle',
+        source: 'hazards',
+        filter: ['==', ['get', 'hazard_type'], 'report'],
+        paint: {
+          'circle-color': ['get', 'color'],
+          // Hazards beyond the vehicle's clearance are big and solid; passable ones recede.
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['get', 'unsafe'], 6, 4], 16, ['case', ['get', 'unsafe'], 15, 9]],
+          'circle-opacity': ['case', ['get', 'unsafe'], 1, 0.45],
+          'circle-stroke-width': ['case', ['get', 'unsafe'], 3, 1.5],
+          'circle-stroke-color': ['case', ['get', 'unsafe'], '#ffffff', '#e2e8f0'],
+        },
+      })
+      m.addLayer({
+        id: 'me-accuracy',
+        type: 'circle',
+        source: 'me',
+        paint: { 'circle-radius': 16, 'circle-color': '#3b82f6', 'circle-opacity': 0.2 },
+      })
+      m.addLayer({
+        id: 'me',
+        type: 'circle',
+        source: 'me',
+        paint: { 'circle-radius': 7, 'circle-color': '#2563eb', 'circle-stroke-width': 3, 'circle-stroke-color': '#fff' },
+      })
+
+      const select = (e: MapLayerMouseEvent) => {
+        const hid = e.features?.[0]?.properties?.hid
+        if (typeof hid === 'string') onSelectRef.current(hid)
+      }
+      for (const layer of ['pins', 'segments']) {
+        m.on('click', layer, select)
+        m.on('mouseenter', layer, () => (m.getCanvas().style.cursor = 'pointer'))
+        m.on('mouseleave', layer, () => (m.getCanvas().style.cursor = ''))
+      }
+
+      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (!reduced) {
+        let last = 0
+        const tick = (t: number) => {
+          raf = requestAnimationFrame(tick)
+          if (t - last < 50) return // ~20 fps is plenty
+          last = t
+          const phase = (t % 1600) / 1600
+          m.setPaintProperty('pulse', 'circle-radius', 10 + phase * 18)
+          m.setPaintProperty('pulse', 'circle-opacity', 0.5 * (1 - phase))
+        }
+        raf = requestAnimationFrame(tick)
+      }
+      ready.current = true
+      ;(m.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+    })
+    map.current = m
+    if (centerRef) centerRef.current = () => m.getCenter().toArray() as LngLat
+    return () => {
+      cancelAnimationFrame(raf)
+      ready.current = false
+      m.remove()
+    }
+  }, [])
+
+  // Hazard data
+  useEffect(() => {
+    latestData.current = styled(hazards, tier)
+    if (ready.current) (map.current?.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+  }, [hazards, tier])
+
+  // Driver position; centre on the first fix
+  useEffect(() => {
+    const m = map.current
+    if (!m || !position) return
+    const src = m.getSource('me') as GeoJSONSource | undefined
+    src?.setData({ type: 'Feature', geometry: { type: 'Point', coordinates: position }, properties: {} })
+    if (!centeredOnce.current && ready.current) {
+      centeredOnce.current = true
+      m.jumpTo({ center: position, zoom: 15 })
+    }
+  }, [position])
+
+  // "Locate me" button
+  useEffect(() => {
+    if (followToken && position) map.current?.easeTo({ center: position, zoom: Math.max(15, map.current.getZoom()) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followToken])
+
+  // Draggable report pin
+  useEffect(() => {
+    const m = map.current
+    if (!m) return
+    if (!reportPin) {
+      pin.current?.remove()
+      pin.current = null
+      return
+    }
+    if (!pin.current) {
+      pin.current = new Marker({ color: '#dc2626', draggable: true, scale: 1.3 }).setLngLat(reportPin).addTo(m)
+      pin.current.on('dragend', () => {
+        const ll = pin.current!.getLngLat()
+        onPinMoveRef.current([ll.lng, ll.lat])
+      })
+      // Keep the pin visible above the bottom sheet.
+      m.easeTo({ center: reportPin, padding: { bottom: 320, top: 0, left: 0, right: 0 } })
+    } else {
+      pin.current.setLngLat(reportPin)
+    }
+  }, [reportPin])
+
+  // Sized with h-full/w-full: maplibre-gl.css sets position: relative on the map element,
+  // which would cancel an "absolute inset-0" layout and collapse it to zero height.
+  return <div ref={el} className="h-full w-full" aria-label="Flood hazard map" />
+}
+

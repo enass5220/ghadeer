@@ -1,6 +1,6 @@
 import tailwindcss from '@tailwindcss/vite'
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import { VitePWA } from 'vite-plugin-pwa'
 
 export default defineConfig({
@@ -22,7 +22,9 @@ export default defineConfig({
         icons: [{ src: 'icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' }],
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,svg}'],
+        globPatterns: ['**/*.{js,mjs,css,html,svg}'],
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/api\//],
         // MapLibre is large; let it into the precache.
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         runtimeCaching: [
@@ -37,14 +39,21 @@ export default defineConfig({
             },
           },
           {
-            // Hazards: fresh when online, last known copy when offline.
+            // Hazards: fresh when online, last known copy when offline. The app also keeps
+            // its own copy in localStorage so geofence warnings work without the network.
             urlPattern: ({ url }) => url.pathname.startsWith('/api/hazards/active'),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'hazards',
               networkTimeoutSeconds: 4,
-              expiration: { maxEntries: 20, maxAgeSeconds: 24 * 3600 },
+              expiration: { maxEntries: 5, maxAgeSeconds: 24 * 3600 },
             },
+          },
+          {
+            // Road network (chronic basins for offline warnings): changes rarely.
+            urlPattern: ({ url }) => url.pathname.startsWith('/api/segments'),
+            handler: 'StaleWhileRevalidate',
+            options: { cacheName: 'segments', expiration: { maxEntries: 5, maxAgeSeconds: 7 * 24 * 3600 } },
           },
         ],
       },
@@ -52,5 +61,8 @@ export default defineConfig({
   ],
   server: {
     proxy: { '/api': 'http://localhost:8000' },
+  },
+  test: {
+    environment: 'node',
   },
 })

@@ -1,22 +1,23 @@
-/** Hands-free alerts via the browser's built-in Web Speech API (free, offline-capable). */
+/** Hands-free alerts via the browser's built-in Web Speech API (free, works offline). */
+
+export const speechSupported = () => typeof window !== 'undefined' && 'speechSynthesis' in window
+
 export function speak(text: string): void {
-  if (!('speechSynthesis' in window)) return
+  if (!speechSupported()) return
   const u = new SpeechSynthesisUtterance(text)
-  u.rate = 1.0
-  u.pitch = 1.0
+  u.rate = 1
+  u.volume = 1
   window.speechSynthesis.cancel()
   window.speechSynthesis.speak(u)
 }
 
-const SEVERITY_WORDS = ['', 'shallow water', 'curb-high water', 'impassable flooding'] as const
-
-export function hazardAnnouncement(severity: 1 | 2 | 3, distanceM: number): string {
-  const rounded = Math.max(50, Math.round(distanceM / 50) * 50)
-  return `Caution. ${SEVERITY_WORDS[severity]} reported ${rounded} metres ahead.`
-}
-
-export function segmentAnnouncement(roadName: string | null, distanceM: number): string {
-  const rounded = Math.max(50, Math.round(distanceM / 50) * 50)
-  const road = roadName ? `on ${roadName} ` : ''
-  return `Warning. Flood-prone road ${road}${rounded} metres ahead. Avoid if possible.`
+/**
+ * iOS Safari only plays speech started from a user gesture once; after that, timed
+ * announcements work. Call this from the first tap.
+ */
+export function unlockSpeech(): void {
+  if (!speechSupported()) return
+  const u = new SpeechSynthesisUtterance('')
+  u.volume = 0
+  window.speechSynthesis.speak(u)
 }

@@ -1,0 +1,193 @@
+"""Flood model inference and retraining for the backend.
+
+- While it rains, `score_segments` runs the exported XGBoost model on every road segment
+  (current rainfall + terrain features) and writes road_segments.ai_flood_probability.
+- `retrain` runs ml-pipeline/train_model.py on the collected ground-truth labels (plus the
+  synthetic bootstrap) in a subprocess, then hot-reloads the new model in this process.
+
+Features come from floodml.features, the same code the training pipeline uses
+(install with `pip install -e ../ml-pipeline`).
+"""
+
+import asyncio
+import logging
+import os
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.config import get_settings
+
+log = logging.getLogger("floodguard.ml")
+
+SEGMENT_FEATURES_SQL = """
+SELECT segment_id, basin_risk_score::float AS basin_risk_score,
+       min_elevation::float AS min_elevation, max_elevation::float AS max_elevation,
+       ST_Length(geom::geography) AS length_m
+FROM road_segments
+"""
+
+
+@dataclass
+class RainInputs:
+    precipitation_1h_mm: float
+    precipitation_24h_mm: float | None
+    soil_moisture_m3m3: float | None
+
+
+class FloodPredictor:
+    """Holds the loaded model; reload() swaps it atomically for hot reloads."""
+
+    def __init__(self, model_path: Path):
+        self.model_path = model_path
+        self._model: Any = None
+        self.meta: dict[str, Any] = {}
+        self.error: str | None = None
+
+    @property
+    def loaded(self) -> bool:
+        return self._model is not None
+
+    def reload(self) -> bool:
+        try:
+            from floodml.export import load_model
+
+            model, meta = load_model(self.model_path)
+        except FileNotFoundError:
+            self.error = f"No model at {self.model_path}; run train_model.py or retrain"
+            log.warning(self.error)
+            return False
+        except Exception as exc:  # noqa: BLE001 - keep serving with the previous model
+            self.error = f"Model load failed: {exc}"
+            log.exception("Model load failed")
+            return False
+        self._model, self.meta, self.error = model, meta, None
+        log.info(
+            "Loaded flood model trained %s on %s samples (F1 %s)",
+            meta.get("trained_at"),
+            meta.get("training_samples_count"),
+            meta.get("f1_score"),
+        )
+        return True
+
+    def predict(self, rows: list[dict[str, Any]]) -> list[float]:
+        if self._model is None:
+            raise RuntimeError(self.error or "model not loaded")
+        from floodml.features import build_features
+        from floodml.predict import predict_proba
+
+        return [float(p) for p in predict_proba(self._model, self.meta, build_features(rows))]
+
+    def info(self) -> dict[str, Any]:
+        keys = (
+            "trained_at",
+            "training_samples_count",
+            "real_samples_count",
+            "f1_score",
+            "precision",
+            "recall",
+            "feature_importances",
+        )
+        return {
+            "loaded": self.loaded,
+            "model_path": str(self.model_path),
+            "error": self.error,
+            **{k: self.meta.get(k) for k in keys},
+        }
+
+
+_predictor: FloodPredictor | None = None
+
+
+def get_predictor() -> FloodPredictor:
+    global _predictor
+    if _predictor is None:
+        _predictor = FloodPredictor(Path(get_settings().model_path))
+        _predictor.reload()
+    return _predictor
+
+
+async def score_segments(session: AsyncSession, rain: RainInputs) -> int:
+    """Update ai_flood_probability on every segment. Returns segments scored (0 if no model)."""
+    predictor = get_predictor()
+    if not predictor.loaded:
+        return 0
+    segments = (await session.execute(text(SEGMENT_FEATURES_SQL))).mappings().all()
+    if not segments:
+        return 0
+    rows = [
+        {
+            **s,
+            "precipitation_1h_mm": rain.precipitation_1h_mm,
+            "precipitation_24h_mm": rain.precipitation_24h_mm,
+            "soil_moisture_m3m3": rain.soil_moisture_m3m3,
+        }
+        for s in segments
+    ]
+    probs = await asyncio.to_thread(predictor.predict, rows)
+    await session.execute(
+        text("UPDATE road_segments SET ai_flood_probability = :p WHERE segment_id = :id"),
+        [
+            {"id": s["segment_id"], "p": round(min(max(p, 0.0), 0.999), 3)}
+            for s, p in zip(segments, probs, strict=True)
+        ],
+    )
+    return len(segments)
+
+
+class RetrainError(RuntimeError):
+    pass
+
+
+_retrain_lock = asyncio.Lock()
+
+
+def retrain_in_progress() -> bool:
+    return _retrain_lock.locked()
+
+
+async def retrain() -> tuple[dict[str, Any], str]:
+    """Run train_model.py (synthetic bootstrap + verified labels), then hot-reload.
+
+    Returns (model info, last lines of the training log). Raises RetrainError on failure;
+    the previously loaded model keeps serving in that case.
+    """
+    s = get_settings()
+    if _retrain_lock.locked():
+        raise RetrainError("A retraining run is already in progress")
+    async with _retrain_lock:
+        env = {
+            **os.environ,
+            # Passed via the environment, not argv, so it never shows in process listings.
+            "DATABASE_URL": s.database_url,
+        }
+        proc = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "train_model.py",
+            "--bootstrap-synthetic",
+            "--mark-trained",
+            "--out-dir",
+            str(Path(s.model_path).parent),
+            cwd=str(s.ml_pipeline_dir),
+            env=env,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), s.retrain_timeout_seconds)
+        except TimeoutError as exc:
+            proc.kill()
+            await proc.wait()
+            raise RetrainError("Training timed out") from exc
+        log_text = out.decode(errors="replace")
+        tail = "\n".join(log_text.strip().splitlines()[-15:])
+        if proc.returncode != 0:
+            raise RetrainError(f"Training failed (exit {proc.returncode}):\n{tail}")
+        predictor = get_predictor()
+        if not predictor.reload():
+            raise RetrainError(predictor.error or "Model reload failed")
+        return predictor.info(), tail

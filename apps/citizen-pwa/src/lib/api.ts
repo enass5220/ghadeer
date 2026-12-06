@@ -3,22 +3,23 @@ import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 const BASE = import.meta.env.VITE_API_BASE_URL ?? '/api'
 
 export type Severity = 1 | 2 | 3
-export type Clearance = 1 | 2 | 3
+export type Tier = 1 | 2 | 3
+export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction'
 
 export interface ReportHazardProps {
   hazard_type: 'report'
   report_id: string
   segment_id: number | null
   severity_level: Severity
-  vehicle_clearance_min: Clearance
+  vehicle_clearance_min: Tier
   confidence_score: number
-  source_type: 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction'
+  source_type: SourceType
   confirmations_count: number
   denials_count: number
   last_confirmed_at: string
 }
 
-/** A road segment flagged as risky while it rains (deep basin or high AI probability). */
+/** A road segment flagged as risky while it rains (chronic basin or high AI probability). */
 export interface SegmentHazardProps {
   hazard_type: 'segment_risk'
   segment_id: number
@@ -30,15 +31,23 @@ export interface SegmentHazardProps {
 
 export type ReportHazard = Feature<Point, ReportHazardProps>
 export type SegmentHazard = Feature<LineString, SegmentHazardProps>
-export type Hazards = FeatureCollection<Point | LineString, ReportHazardProps | SegmentHazardProps> & {
-  is_raining?: boolean
+export type Hazard = ReportHazard | SegmentHazard
+export interface HazardResponse {
+  type: 'FeatureCollection'
+  features: Hazard[]
+  is_raining: boolean
 }
 
-export const isReport = (f: Hazards['features'][number]): f is ReportHazard =>
-  f.properties.hazard_type === 'report'
+export interface RoadSegmentProps {
+  segment_id: number
+  road_name: string | null
+  basin_risk_score: number
+  ai_flood_probability: number
+}
+export type RoadSegments = FeatureCollection<LineString, RoadSegmentProps>
 
-export const isSegment = (f: Hazards['features'][number]): f is SegmentHazard =>
-  f.properties.hazard_type === 'segment_risk'
+export const isReport = (f: Hazard): f is ReportHazard => f.properties.hazard_type === 'report'
+export const isSegment = (f: Hazard): f is SegmentHazard => f.properties.hazard_type === 'segment_risk'
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
@@ -52,8 +61,14 @@ const post = (path: string, body: unknown) =>
     body: JSON.stringify(body),
   })
 
-export function fetchHazards(tier: Clearance): Promise<Hazards> {
-  return fetch(`${BASE}/hazards/active?vehicle_tier=${tier}`).then((r) => json<Hazards>(r))
+/** Every active hazard. Tier filtering happens client-side so passable ones can still be shown. */
+export function fetchHazards(): Promise<HazardResponse> {
+  return fetch(`${BASE}/hazards/active`).then((r) => json<HazardResponse>(r))
+}
+
+/** The road network; the app keeps the chronic basins from it for offline warnings. */
+export function fetchSegments(): Promise<RoadSegments> {
+  return fetch(`${BASE}/segments`).then((r) => json<RoadSegments>(r))
 }
 
 export function submitReport([lng, lat]: [number, number], severity: Severity) {
@@ -64,7 +79,9 @@ export function verifyReport(reportId: string, action: 'confirm' | 'deny') {
   return post(`/reports/${reportId}/verify`, { action }).then((r) => json<ReportHazardProps>(r))
 }
 
-/** Anonymous speed ping: position and speed only, no identifiers. */
-export function sendTelemetry([lng, lat]: [number, number], speedKmh: number) {
-  return post('/telemetry', { lat, lng, speed_kmh: speedKmh }).catch(() => undefined)
+/** Anonymous speed ping: position and speed only, no identifiers. Failures are ignored. */
+export function sendTelemetry([lng, lat]: [number, number], speedKmh: number): Promise<void> {
+  return post('/telemetry', { lat, lng, speed_kmh: Math.round(speedKmh * 10) / 10 })
+    .then(() => undefined)
+    .catch(() => undefined)
 }

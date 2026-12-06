@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.config import get_settings
 from app.db import engine
 from app.routers import admin, hazards, health, reports, segments, telemetry
+from services.ml_predictor import get_predictor
 from services.scheduler import build_scheduler
 
 logging.basicConfig(level=logging.INFO)
@@ -14,6 +15,7 @@ logging.basicConfig(level=logging.INFO)
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    get_predictor()  # load the flood model at startup (logs a warning if none exists yet)
     scheduler = build_scheduler() if get_settings().scheduler_enabled else None
     if scheduler:
         scheduler.start()

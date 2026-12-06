@@ -1,6 +1,9 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class Settings(BaseSettings):
@@ -31,7 +34,10 @@ class Settings(BaseSettings):
 
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
-    model_path: str = "../ml-pipeline/artifacts/flood_model.json"
+    # The ml-pipeline project: train_model.py is run from here on retrain.
+    ml_pipeline_dir: Path = REPO_ROOT / "ml-pipeline"
+    model_path: Path = REPO_ROOT / "ml-pipeline" / "models" / "flood_xgb_latest.json"
+    retrain_timeout_seconds: int = 600
 
     @property
     def cors_origin_list(self) -> list[str]:

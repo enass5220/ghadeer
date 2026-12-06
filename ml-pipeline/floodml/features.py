@@ -1,61 +1,72 @@
-"""Feature engineering shared by training and (later) backend inference.
+"""Feature engineering shared by training (ml-pipeline) and inference (backend).
 
-Keep FEATURE_COLUMNS in sync with what the backend feeds the model at runtime.
+Both sides call `feature_row` on the same inputs, so there is one definition of every
+feature. Keep FEATURE_COLUMNS stable: the exported model records it and refuses to load
+against a different list.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping
 from typing import Any
 
-import numpy as np
 import pandas as pd
 
 FEATURE_COLUMNS: list[str] = [
-    "basin_risk_score",  # static topographic sink score, 0-100
-    "elevation_relief_m",  # max_elevation - min_elevation along the segment
-    "sag_depth_m",  # how far the lowest point sits below both segment ends
-    "max_grade_pct",  # steepest grade between profile samples
+    "basin_risk_score",  # topographic sink score, 0-100
     "min_elevation_m",
-    "baseline_speed_kmh",
+    "max_elevation_m",
+    "elevation_relief_m",  # max - min along the segment
+    "slope_pct",  # relief / segment length * 100
     "precipitation_1h_mm",
     "precipitation_24h_mm",
-    "rain_intensity_ratio",  # 1h share of the 24h total: flashiness of the storm
+    "soil_moisture_m3m3",  # topsoil saturation: wet ground cannot absorb more rain
+    "rain_intensity_ratio",  # 1h share of the 24h total: how flashy the storm is
 ]
 
 LABEL_COLUMN = "actual_verified_state"
 
-
-def profile_features(profile: Sequence[dict[str, Any]] | None) -> dict[str, float]:
-    """Terrain features from an elevation profile [{dist_m, elevation_m}, ...]."""
-    if not profile or len(profile) < 2:
-        return {"sag_depth_m": 0.0, "max_grade_pct": 0.0}
-    pts = sorted(profile, key=lambda p: float(p["dist_m"]))
-    dist = np.array([float(p["dist_m"]) for p in pts])
-    elev = np.array([float(p["elevation_m"]) for p in pts])
-    sag = max(0.0, min(elev[0], elev[-1]) - float(elev.min()))
-    step = np.diff(dist)
-    grades = np.abs(np.diff(elev)[step > 0] / step[step > 0]) * 100 if (step > 0).any() else [0.0]
-    return {"sag_depth_m": round(sag, 3), "max_grade_pct": round(float(np.max(grades)), 3)}
+# Used when a value is missing (e.g. a verification logged without soil moisture).
+DEFAULTS = {
+    "basin_risk_score": 0.0,
+    "min_elevation": 10.0,
+    "max_elevation": 10.0,
+    "length_m": 100.0,
+    "precipitation_1h_mm": 0.0,
+    "precipitation_24h_mm": 0.0,
+    "soil_moisture_m3m3": 0.25,
+}
 
 
-def build_features(df: pd.DataFrame) -> pd.DataFrame:
-    """Add engineered columns to a frame with segment + rainfall columns.
+def _num(row: Mapping[str, Any], key: str) -> float:
+    v = row.get(key)
+    if v is None or (isinstance(v, float) and v != v):  # None or NaN
+        return float(DEFAULTS[key])
+    return float(v)
 
-    Expected input columns: basin_risk_score, min_elevation, max_elevation,
-    baseline_speed_kmh, elevation_profile, precipitation_1h_mm, precipitation_24h_mm.
+
+def feature_row(row: Mapping[str, Any]) -> dict[str, float]:
+    """Features for one (segment, weather) pair.
+
+    Input keys: basin_risk_score, min_elevation, max_elevation, length_m,
+    precipitation_1h_mm, precipitation_24h_mm, soil_moisture_m3m3.
     """
-    out = pd.DataFrame(index=df.index)
-    out["basin_risk_score"] = df["basin_risk_score"].astype(float).fillna(0.0)
-    out["min_elevation_m"] = df["min_elevation"].astype(float)
-    out["elevation_relief_m"] = (df["max_elevation"].astype(float) - out["min_elevation_m"]).fillna(
-        0.0
-    )
-    terrain = df["elevation_profile"].apply(profile_features).apply(pd.Series)
-    out["sag_depth_m"] = terrain["sag_depth_m"]
-    out["max_grade_pct"] = terrain["max_grade_pct"]
-    out["baseline_speed_kmh"] = df["baseline_speed_kmh"].astype(float).fillna(50.0)
-    p1 = df["precipitation_1h_mm"].astype(float).fillna(0.0)
-    p24 = df["precipitation_24h_mm"].astype(float).fillna(0.0)
-    out["precipitation_1h_mm"] = p1
-    out["precipitation_24h_mm"] = p24
-    out["rain_intensity_ratio"] = np.where(p24 > 0, p1 / p24.where(p24 > 0, 1), 0.0)
-    return out[FEATURE_COLUMNS]
+    min_e = _num(row, "min_elevation")
+    max_e = max(_num(row, "max_elevation"), min_e)
+    length = max(_num(row, "length_m"), 1.0)
+    p1 = max(_num(row, "precipitation_1h_mm"), 0.0)
+    p24 = max(_num(row, "precipitation_24h_mm"), p1)  # 24h total includes the last hour
+    return {
+        "basin_risk_score": _num(row, "basin_risk_score"),
+        "min_elevation_m": min_e,
+        "max_elevation_m": max_e,
+        "elevation_relief_m": max_e - min_e,
+        "slope_pct": (max_e - min_e) / length * 100,
+        "precipitation_1h_mm": p1,
+        "precipitation_24h_mm": p24,
+        "soil_moisture_m3m3": _num(row, "soil_moisture_m3m3"),
+        "rain_intensity_ratio": p1 / p24 if p24 > 0 else 0.0,
+    }
+
+
+def build_features(rows: pd.DataFrame | Iterable[Mapping[str, Any]]) -> pd.DataFrame:
+    records = rows.to_dict("records") if isinstance(rows, pd.DataFrame) else list(rows)
+    return pd.DataFrame([feature_row(r) for r in records], columns=FEATURE_COLUMNS)

@@ -1,7 +1,8 @@
 """Background jobs, run in-process by APScheduler (no paid queue or cron service).
 
 1. poll_weather (every 15 min): Open-Meteo precipitation, rain and soil moisture at the
-   city centre. Stores a row and caches is_raining = precipitation > 0.
+   city centre. Stores a row and caches is_raining = precipitation > 0. While it rains,
+   the XGBoost model rescores every segment's ai_flood_probability.
 2. detect_traffic_anomalies (every 5 min, only while raining): a segment whose average
    speed over the last 10 minutes is at most 15% of its baseline, from at least 3 pings,
    and with no active report, gets an automatic 'traffic_anomaly' report.
@@ -21,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import SessionLocal
-from services import weather
+from services import ml_predictor, weather
 
 log = logging.getLogger("floodguard.scheduler")
 
@@ -77,7 +78,18 @@ async def run_weather_poll(
     obs = await weather.fetch_current_weather(s.city_center_lat, s.city_center_lon, transport)
     await weather.store_observation(session, obs)
     weather.cache.observation = obs
+    if obs.is_raining:
+        scored = await ml_predictor.score_segments(session, rain_inputs(obs))
+        log.info("Scored %d segments with the flood model", scored)
     return obs
+
+
+def rain_inputs(obs: weather.WeatherObservation) -> ml_predictor.RainInputs:
+    return ml_predictor.RainInputs(
+        precipitation_1h_mm=obs.precipitation_mm_h,
+        precipitation_24h_mm=obs.precipitation_24h_mm,
+        soil_moisture_m3m3=obs.soil_moisture_m3m3,
+    )
 
 
 @dataclass

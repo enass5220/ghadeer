@@ -11,6 +11,14 @@ from app.schemas import FeatureCollection
 # Segment-level hazards shown while it rains
 BASIN_RISK_HAZARD_ABOVE = 75.0
 AI_PROBABILITY_HAZARD_FROM = 0.70
+# A high-probability segment leaves the "needs verification" queue for this long after a
+# field check.
+VERIFY_COOLDOWN_HOURS = 6
+
+# Machine-generated reports that no driver or operator has confirmed yet.
+UNCONFIRMED_MACHINE_REPORT = (
+    "source_type IN ('traffic_anomaly', 'ai_prediction') AND confirmations_count = 0"
+)
 
 
 async def report_features(
@@ -43,7 +51,9 @@ async def segment_features(
                    segment_id, road_name, basin_risk_score::float,
                    ai_flood_probability::float, min_elevation::float, max_elevation::float,
                    CASE WHEN basin_risk_score > :basin_cut THEN 'basin' ELSE 'ai' END
-                       AS risk_reason
+                       AS risk_reason,
+                   (SELECT MAX(v.verified_at) FROM ai_field_verifications v
+                    WHERE v.segment_id = road_segments.segment_id) AS last_verified_at
             FROM road_segments
             WHERE {where}
             ORDER BY ai_flood_probability DESC, basin_risk_score DESC
@@ -59,4 +69,16 @@ async def risky_segment_features(session: AsyncSession) -> FeatureCollection:
         session,
         "basin_risk_score > :basin_cut OR ai_flood_probability >= :ai_cut",
         {"ai_cut": AI_PROBABILITY_HAZARD_FROM},
+    )
+
+
+async def segments_needing_verification(session: AsyncSession) -> FeatureCollection:
+    """High-probability AI segments with no field check in the last VERIFY_COOLDOWN_HOURS."""
+    return await segment_features(
+        session,
+        """ai_flood_probability >= :ai_cut AND NOT EXISTS (
+               SELECT 1 FROM ai_field_verifications v
+               WHERE v.segment_id = road_segments.segment_id
+                 AND v.verified_at > NOW() - make_interval(hours => :cooldown))""",
+        {"ai_cut": AI_PROBABILITY_HAZARD_FROM, "cooldown": VERIFY_COOLDOWN_HOURS},
     )

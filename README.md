@@ -27,10 +27,11 @@ docker compose up -d db
 #    ...or against any Postgres with PostGIS (e.g. Supabase):
 npm run db:migrate && npm run db:seed    # runs every migration in order; uses DATABASE_URL_PSQL
 
-# 2. Backend on :8000
+# 2. Backend on :8000 (with the flood model package)
 cd backend
 python -m venv .venv && . .venv/bin/activate
-pip install -e ".[dev]"
+pip install -e ".[dev]" -e ../ml-pipeline
+(cd ../ml-pipeline && python train_model.py --bootstrap-synthetic)   # first model
 uvicorn app.main:app --reload
 
 # 3. Frontends (from the repo root); both proxy /api to :8000
@@ -43,7 +44,8 @@ npm run dev:admin                    # http://localhost:5174
 
 Migrations in `database/migrations/` are the schema's source of truth, run in order, and are
 idempotent (re-running is a no-op). `001` creates the core tables; `002` adds the weather log,
-the ML retraining flag on verifications, and the timestamp used by confidence decay. Tables:
+the ML retraining flag on verifications, and the timestamp used by confidence decay; `003`
+adds the 24-hour rainfall total. Tables:
 
 | table | purpose |
 | --- | --- |
@@ -68,7 +70,11 @@ eight verifications. It is safe to re-run.
 | POST | `/reports/{id}/verify` | `{action: "confirm" \| "deny"}`: +15 / -25 confidence; closes below 15 |
 | POST | `/telemetry` | Anonymous `{lat, lng, speed_kmh}` ping, matched to the nearest segment |
 | GET | `/segments?bbox=&min_probability=` | GeoJSON road network for the risk overlay |
-| GET | `/admin/overview` | Reports, traffic anomalies, high-probability segments, weather, recent verifications. Needs `X-Admin-Key` |
+| GET | `/admin/overview` | Counters, reports, unconfirmed anomalies, needs-verification queue, weather, model info. Needs `X-Admin-Key` |
+| GET | `/admin/verifications?limit=&offset=` | Verification history (paged). Needs `X-Admin-Key` |
+| POST | `/admin/reports/{id}/close` | Force close / archive a report. Needs `X-Admin-Key` |
+| POST | `/admin/retrain-model` | Retrain on verified labels + synthetic bootstrap, hot-reload, rescore if raining. Needs `X-Admin-Key` |
+| GET | `/admin/model` | Loaded model's metrics and training date. Needs `X-Admin-Key` |
 | POST | `/admin/field-verify` | Logs a site check, confirms or closes linked reports, queues the row for retraining. Needs `X-Admin-Key` |
 
 Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
@@ -91,13 +97,41 @@ its lowest point via the Open-Meteo Elevation API, then stores the profile, min/
 
 ```bash
 cd ml-pipeline
-pip install -r requirements.txt
-python train.py --source synthetic                      # bootstrap, no DB needed
-python train.py --source both --database-url "$DATABASE_URL"   # add real verifications
+pip install -e .                                    # the backend installs this package too
+python build_dataset.py --bootstrap-synthetic       # optional: inspect the training table as CSV
+python train_model.py --bootstrap-synthetic         # works out of the box, no database needed
+python train_model.py --bootstrap-synthetic --database-url "$DATABASE_URL" --mark-trained
 ```
 
-Writes `artifacts/flood_model.json` (XGBoost native JSON, no pickle) and a metadata file with
-the feature list and metrics. Synthetic data is a stand-in until enough real verifications exist.
+- **Features** (`floodml/features.py`, shared with the backend): basin score, min/max elevation,
+  relief, slope, rainfall in the last hour and 24 hours, soil moisture, and storm flashiness.
+- **Synthetic bootstrap**: hydrology-rule data (heavy rain + deep basin + low ground + wet soil =
+  flood) so the model works before real storms are verified. Verified labels are weighted 5x.
+- **Training**: `XGBClassifier` with a stratified split and `scale_pos_weight` class balancing.
+  Logs precision, recall, F1 and feature importances. Writes `models/flood_xgb_latest.json` and
+  `models/flood_xgb_latest.meta.json` (`training_samples_count`, `trained_at`, `f1_score`, ...).
+- **Calibration**: class balancing inflates raw scores, so `floodml/predict.py` converts them
+  back to real flood probabilities before they become `ai_flood_probability`.
+
+The backend (`backend/services/ml_predictor.py`) loads the model at startup, rescores every
+segment on each rainy weather poll, and `POST /api/admin/retrain-model` (the dashboard's
+**Retrain AI Model** button) reruns `train_model.py` on all verified labels and hot-reloads it.
+
+## Apps
+
+**Citizen PWA**: full-screen map with yellow/orange/red hazard pins and pulsing purple pins for
+unconfirmed traffic anomalies and AI forecasts, a rain banner, a vehicle tier selector (saved in
+localStorage) that dims passable hazards, one-tap reporting with a draggable pin, a
+"Still flooded / Cleared" drawer, spoken 400 m warnings for hazards ahead that exceed your
+vehicle's clearance (mute toggle), anonymous speed pings every 30 s while moving, and offline
+support (service worker caches the app, tiles and hazards; the last hazards and chronic basins
+are kept in localStorage so warnings keep working without signal).
+
+**Admin Command Center**: access-key gate (sessionStorage), live counters (rainfall, active
+hazards, unverified AI alerts, ground-truth samples), a map with four toggleable layers (citizen
+reports, pulsing anomaly segments, AI risk overlay, chronic basins), triage tabs (Needs
+Verification, Active Reports with Force Close, Verification History), a phone-friendly field
+verification form, and the Retrain AI Model button.
 
 ## Verification
 
@@ -105,6 +139,7 @@ the feature list and metrics. Synthetic data is a stand-in until enough real ver
 cd backend && ruff check . && pytest      # integration tests need TEST_DATABASE_URL (seeded DB)
 cd ml-pipeline && ruff check . && pytest
 npm run build                             # type-checks and builds both apps
+npm test -w apps/citizen-pwa              # geofence, tier and offline-cache logic
 ```
 
 ## Notes

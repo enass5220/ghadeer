@@ -51,7 +51,7 @@ INSERT INTO road_segments (
 (6, 'Harrisburg Blvd low-water crossing',
     ST_GeomFromText('LINESTRING(-95.34200 29.74100, -95.33950 29.73980, -95.33700 29.73860)', 4326),
     '[{"dist_m":0,"elevation_m":10.60},{"dist_m":276,"elevation_m":8.40},{"dist_m":552,"elevation_m":10.20}]'::jsonb,
-    8.40, 10.60, 45.0, 81.00, 0.630)
+    8.40, 10.60, 45.0, 81.00, 0.740)
 ON CONFLICT (segment_id) DO NOTHING;
 
 -- Keep the BIGSERIAL in step with the explicit ids above.
@@ -71,13 +71,14 @@ SELECT r.report_id, r.segment_id, ST_LineInterpolatePoint(s.geom, r.frac),
        r.confirmations_count, r.denials_count,
        NOW() - r.created_ago, NOW() - r.confirmed_ago, r.is_active, NOW() - r.confirmed_ago
 FROM (VALUES
-    -- Underpass: stalled cars reported by drivers, confirmed by many, plus the AI flag.
+    -- Underpass: stalled cars reported by drivers, confirmed by many, plus the AI flag and a
+    -- traffic anomaly that nobody has confirmed yet (confirmations_count = 0).
     ('a1f0c3e2-0001-4c1a-9b11-000000000001'::uuid, 1::bigint, 0.50, 3::smallint, 3::smallint, 92.00,
         'crowd_report', 14, 1, interval '48 minutes', interval '4 minutes', TRUE),
     ('a1f0c3e2-0002-4c1a-9b11-000000000002'::uuid, 1::bigint, 0.48, 3::smallint, 3::smallint, 81.00,
-        'ai_prediction', 1, 0, interval '70 minutes', interval '10 minutes', TRUE),
+        'ai_prediction', 0, 0, interval '70 minutes', interval '10 minutes', TRUE),
     ('a1f0c3e2-0003-4c1a-9b11-000000000003'::uuid, 1::bigint, 0.52, 2::smallint, 2::smallint, 74.00,
-        'traffic_anomaly', 1, 0, interval '35 minutes', interval '6 minutes', TRUE),
+        'traffic_anomaly', 0, 0, interval '35 minutes', interval '6 minutes', TRUE),
     -- Bayou parkway: curb-high water, sedans at risk.
     ('a1f0c3e2-0004-4c1a-9b11-000000000004'::uuid, 2::bigint, 0.62, 2::smallint, 2::smallint, 70.00,
         'crowd_report', 5, 1, interval '30 minutes', interval '9 minutes', TRUE),
@@ -138,7 +139,7 @@ INSERT INTO ai_field_verifications (
         NOW() - interval '1 day 2 hours', 'ops.desk.bravo'),
     ('b2e1d4f3-0006-4d2b-8c22-000000000006', 6, 77.00, 33.60, 88.90, TRUE,
         'Crossing gauge at 0.4 m, impassable for sedans.',
-        NOW() - interval '40 minutes', 'field.unit.03'),
+        NOW() - interval '2 days', 'field.unit.03'),
     ('b2e1d4f3-0007-4d2b-8c22-000000000007', 5, 8.00, 30.20, 85.00, FALSE,
         'Elevated section dry, confirmed as detour route.',
         NOW() - interval '35 minutes', 'field.unit.07'),
