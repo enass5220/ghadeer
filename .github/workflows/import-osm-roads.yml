@@ -44,6 +44,7 @@ jobs:
     timeout-minutes: 240
     defaults:
       run:
+        shell: bash   # -eo pipefail, so a failing import fails the step despite `| tee`
         working-directory: backend
     steps:
       - uses: actions/checkout@v4

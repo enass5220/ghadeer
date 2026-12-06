@@ -62,6 +62,7 @@ from services.osm_roads import (
 
 OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 )
@@ -260,21 +261,36 @@ def score_pieces(
 
 
 def fetch_overpass(
-    query: str, endpoints: Sequence[str] = OVERPASS_ENDPOINTS, transport=None
+    query: str,
+    endpoints: Sequence[str] = OVERPASS_ENDPOINTS,
+    transport=None,
+    rounds: int = 4,
+    sleep=time.sleep,
 ) -> dict:
-    """POST the query to each endpoint in turn until one answers."""
+    """POST the query to each endpoint in turn until one answers.
+
+    Public Overpass servers often answer 429/502/504 under load, so the endpoint list is
+    retried for a few rounds with a growing pause (30 s, 60 s, 90 s).
+    """
     errors = []
     with httpx.Client(
         timeout=300, headers={"User-Agent": USER_AGENT}, transport=transport
     ) as client:
-        for url in endpoints:
-            try:
-                resp = client.post(url, data={"data": query})
-                resp.raise_for_status()
-                return resp.json()
-            except (httpx.HTTPError, ValueError) as exc:
-                errors.append(f"{url}: {exc}")
-    raise RuntimeError("every Overpass endpoint failed:\n  " + "\n  ".join(errors))
+        for attempt in range(rounds):
+            if attempt:
+                print(f"Overpass busy, retrying in {30 * attempt} s ...", flush=True)
+                sleep(30 * attempt)
+            for url in endpoints:
+                try:
+                    resp = client.post(url, data={"data": query})
+                    resp.raise_for_status()
+                    data = resp.json()
+                    if "elements" not in data:
+                        raise ValueError(data.get("remark", "no elements in response"))
+                    return data
+                except (httpx.HTTPError, ValueError) as exc:
+                    errors.append(f"{url}: {str(exc).splitlines()[0]}")
+    raise RuntimeError("every Overpass endpoint failed:\n  " + "\n  ".join(errors[-8:]))
 
 
 # --------------------------------------------------------------------------- database

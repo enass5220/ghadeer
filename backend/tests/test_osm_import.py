@@ -315,6 +315,24 @@ def test_fetch_overpass_falls_back_to_next_endpoint():
     assert len(data["elements"]) == len(FIXTURE["elements"])
 
 
+def test_fetch_overpass_retries_rounds_then_gives_up():
+    calls, pauses = [], []
+
+    def handler(request):
+        calls.append(request.url.host)
+        return httpx.Response(200, text="<html>rate limited</html>")
+
+    with pytest.raises(RuntimeError, match="every Overpass endpoint failed"):
+        imp.fetch_overpass(
+            "q",
+            ["https://a.example/api", "https://b.example/api"],
+            transport=httpx.MockTransport(handler),
+            rounds=3,
+            sleep=pauses.append,
+        )
+    assert len(calls) == 6 and pauses == [30, 60]
+
+
 def test_dry_run_end_to_end(tmp_path, monkeypatch, capsys):
     transport, _ = open_meteo()
     real_client = httpx.Client
