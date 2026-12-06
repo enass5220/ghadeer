@@ -24,7 +24,8 @@ export default defineConfig({
       workbox: {
         globPatterns: ['**/*.{js,mjs,css,html,svg}'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//],
+        // /admin is the operator app when both are served from one domain (root vercel.json).
+        navigateFallbackDenylist: [/^\/api\//, /^\/admin(\/|$)/],
         // MapLibre is large; let it into the precache.
         maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
         runtimeCaching: [

@@ -1,26 +1,12 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "services": {
-    "citizen-pwa": {
-      "root": "apps/citizen-pwa",
-      "framework": "vite",
-      "installCommand": "cd ../.. && npm ci",
-      "buildCommand": "npm run build",
-      "outputDirectory": "dist"
-    },
-    "admin-dashboard": {
-      "root": "apps/admin-dashboard",
-      "framework": "vite",
-      "installCommand": "cd ../.. && npm ci",
-      "buildCommand": "tsc --noEmit && vite build --base=/admin/",
-      "outputDirectory": "dist"
-    }
-  },
+  "framework": null,
+  "installCommand": "npm ci",
+  "buildCommand": "npm run build -w apps/citizen-pwa && npm run build -w apps/admin-dashboard -- --base=/admin/ --outDir ../citizen-pwa/dist/admin --emptyOutDir",
+  "outputDirectory": "apps/citizen-pwa/dist",
   "rewrites": [
     { "source": "/api/(.*)", "destination": "https://floodguard-api-q254.onrender.com/api/$1" },
-    { "source": "/admin", "destination": { "service": "admin-dashboard" } },
-    { "source": "/admin/(.*)", "destination": { "service": "admin-dashboard" } },
-    { "source": "/(.*)", "destination": { "service": "citizen-pwa" } }
+    { "source": "/admin", "destination": "/admin/index.html" }
   ],
   "headers": [
     {
