@@ -115,7 +115,7 @@ year.
 ### Vercel instead (one project, both apps)
 
 Import the repository once with the **Root Directory** left at the repository root. The root
-`vercel.json` deploys both apps as Vercel services on one domain: the driver app at `/` and
+`vercel.json` builds both apps into one static site on one domain: the driver app at `/` and
 the operator app at `/admin`. Requests to `/api/*` are proxied to the Render API, so the apps
 need no `VITE_API_BASE_URL` and the API needs no CORS entry for this domain.
 
