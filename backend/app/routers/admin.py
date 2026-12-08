@@ -1,13 +1,20 @@
+import asyncio
 import uuid
+from datetime import UTC, datetime, timedelta
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import get_settings
 from app.db import get_session
 from app.queries import (
     AI_PROBABILITY_HAZARD_FROM,
+    FORECAST_PARAMS,
     UNCONFIRMED_MACHINE_REPORT,
+    current_risk_sql,
+    field_check_segments,
     report_features,
     segment_features,
     segments_needing_verification,
@@ -18,6 +25,7 @@ from app.schemas import (
     AdminStats,
     FieldVerifyCreate,
     FieldVerifyOut,
+    ForecastStatus,
     ModelInfo,
     ReportOut,
     RetrainResult,
@@ -25,10 +33,22 @@ from app.schemas import (
     VerificationPage,
 )
 from app.security import require_admin_key
-from services import ml_predictor
-from services.weather import latest_observation
+from services import ml_predictor, scheduler
+from services.weather import latest_forecast, latest_observation
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
+
+# A forecast older than this is flagged stale (the free host slept and stopped refreshing).
+FORECAST_STALE_AFTER = timedelta(hours=3)
+
+
+def forecast_status(row: dict | None) -> ForecastStatus | None:
+    if row is None:
+        return None
+    return ForecastStatus(
+        **row, is_stale=datetime.now(UTC) - row["fetched_at"] > FORECAST_STALE_AFTER
+    )
+
 
 VERIFICATION_COLUMNS = """
     verification_id, segment_id, report_id, predicted_risk_score::float,
@@ -77,10 +97,27 @@ async def overview(session: AsyncSession = Depends(get_session)) -> AdminOvervie
         high_probability_segments=await segment_features(
             session, "ai_flood_probability >= :ai_cut", {"ai_cut": AI_PROBABILITY_HAZARD_FROM}
         ),
+        forecast=forecast_status(await latest_forecast(session)),
+        field_check_segments=await field_check_segments(
+            session, bool(fresh and weather["is_raining"])
+        ),
         needs_verification_segments=needs_verification,
         recent_verifications=[VerificationOut(**r) for r in verifications.mappings()],
         model=ModelInfo(**ml_predictor.get_predictor().info()),
     )
+
+
+@router.post("/forecast/refresh", response_model=ForecastStatus)
+async def refresh_forecast(session: AsyncSession = Depends(get_session)) -> ForecastStatus:
+    """Fetch the 24 h rain forecast now and rescore every road on it."""
+    try:
+        await scheduler.run_forecast(session)
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(502, detail=f"Rain forecast unavailable: {exc}") from exc
+    await session.commit()
+    status = forecast_status(await latest_forecast(session))
+    assert status is not None
+    return status
 
 
 @router.get("/model", response_model=ModelInfo)
@@ -111,6 +148,9 @@ async def retrain_model(session: AsyncSession = Depends(get_session)) -> Retrain
             ),
         )
         await session.commit()
+    if get_settings().scheduler_enabled:
+        # rescore the forecast with the new model, without holding up the response
+        asyncio.get_running_loop().create_task(scheduler.forecast_job())
     return RetrainResult(model=ModelInfo(**info), segments_rescored=rescored, log_tail=log_tail)
 
 
@@ -170,18 +210,23 @@ async def field_verify(
     """Log an on-site check, then settle the linked reports.
 
     Flooded: linked reports are kept active at full confidence and marked confirmed now.
+             With none (a road the AI flagged that no driver reported), a confirmed report
+             is created at the road's midpoint so drivers are warned.
     Clear:   linked reports are closed.
     Linked reports are body.report_id if given, otherwise all active reports on the segment.
     The verification is queued for the next ML retraining run (ready_for_training).
     """
+    weather = await latest_observation(session)
+    raining = bool(weather and weather["is_raining"] and not weather["is_stale"])
     segment = (
         (
             await session.execute(
                 text(
-                    "SELECT ai_flood_probability::float AS p FROM road_segments "
+                    f"SELECT ({current_risk_sql(raining)})::float AS risk, "
+                    "ai_flood_probability::float AS ai FROM road_segments "
                     "WHERE segment_id = :id"
                 ),
-                {"id": body.segment_id},
+                {"id": body.segment_id, **FORECAST_PARAMS},
             )
         )
         .mappings()
@@ -203,14 +248,13 @@ async def field_verify(
             raise HTTPException(422, detail="Report belongs to a different segment")
 
     precip_1h = body.precipitation_1h_mm
-    if precip_1h is None:
-        weather = await latest_observation(session)
-        if weather and not weather["is_stale"]:
-            precip_1h = weather["precipitation_mm_h"]
+    if precip_1h is None and weather and not weather["is_stale"]:
+        precip_1h = weather["precipitation_mm_h"]
 
     predicted = body.predicted_risk_score
     if predicted is None:
-        predicted = round(segment["p"] * 100, 2)
+        # what the model said about this road: its forecast or live score, whichever is higher
+        predicted = round(max(segment["risk"], segment["ai"] if raining else 0.0) * 100, 2)
 
     verification = (
         (
@@ -256,7 +300,7 @@ async def field_verify(
             UPDATE flood_reports SET is_active = FALSE, confidence_updated_at = NOW()
             WHERE {target} RETURNING report_id
         """
-    ids = (
+    ids = list(
         (
             await session.execute(
                 text(update), {"report_id": body.report_id, "segment_id": body.segment_id}
@@ -265,6 +309,24 @@ async def field_verify(
         .scalars()
         .all()
     )
+    if body.actual_verified_state and not ids:
+        created = (
+            await session.execute(
+                text(
+                    """
+                    INSERT INTO flood_reports (segment_id, geom, severity_level,
+                        vehicle_clearance_min, confidence_score, source_type,
+                        confirmations_count, last_confirmed_at, confidence_updated_at)
+                    SELECT segment_id, ST_LineInterpolatePoint(geom, 0.5), :severity,
+                           :severity, 100, 'ai_prediction', 1, NOW(), NOW()
+                    FROM road_segments WHERE segment_id = :segment_id
+                    RETURNING report_id
+                    """
+                ),
+                {"segment_id": body.segment_id, "severity": body.severity_level},
+            )
+        ).scalar_one()
+        ids.append(created)
     await session.commit()
     return FieldVerifyOut(
         verification=VerificationOut(**verification),

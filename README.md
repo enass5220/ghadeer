@@ -69,17 +69,18 @@ eight verifications. It is safe to re-run.
 | method | path | |
 | --- | --- | --- |
 | GET | `/health` | DB + PostGIS check |
-| GET | `/hazards/active?vehicle_tier=1\|2\|3` | Active reports, plus segments with basin risk > 75 or AI probability >= 0.70 while it rains. The tier hides reports that vehicle can pass |
+| GET | `/hazards/active?vehicle_tier=1\|2\|3` | Active reports, plus segments with basin risk > 75 or AI probability >= 0.70 while it rains, plus (at any time) segments the 24 h rain forecast scores >= 0.70 (`risk_reason: "forecast"`, "possible flooding"). The tier hides reports that vehicle can pass |
 | POST | `/reports` | `{lat, lng, severity_level}`; links to the nearest segment within 50 m, confidence 75, vehicle tier = severity |
 | POST | `/reports/{id}/verify` | `{action: "confirm" \| "deny"}`: +15 / -25 confidence; closes below 15 |
 | POST | `/telemetry` | Anonymous `{lat, lng, speed_kmh}` ping, matched to the nearest segment |
 | GET | `/segments?bbox=&min_probability=` | GeoJSON road network for the risk overlay |
-| GET | `/admin/overview` | Counters, reports, unconfirmed anomalies, needs-verification queue, weather, model info. Needs `X-Admin-Key` |
+| GET | `/admin/overview` | Counters, reports, unconfirmed anomalies, needs-verification queue, the field-check list (top 30 roads by forecast or live risk >= 0.15, not checked in 6 h), the latest rain forecast, weather, model info. Needs `X-Admin-Key` |
+| POST | `/admin/forecast/refresh` | Fetch the 24 h rain forecast now and rescore every road on it. Needs `X-Admin-Key` |
 | GET | `/admin/verifications?limit=&offset=` | Verification history (paged). Needs `X-Admin-Key` |
 | POST | `/admin/reports/{id}/close` | Force close / archive a report. Needs `X-Admin-Key` |
 | POST | `/admin/retrain-model` | Retrain on verified labels + synthetic bootstrap, hot-reload, rescore if raining. Needs `X-Admin-Key` |
 | GET | `/admin/model` | Loaded model's metrics and training date. Needs `X-Admin-Key` |
-| POST | `/admin/field-verify` | Logs a site check, confirms or closes linked reports, queues the row for retraining. Needs `X-Admin-Key` |
+| POST | `/admin/field-verify` | Logs a site check, confirms or closes linked reports (a flooded road with no report gets a confirmed one, `severity_level` default 2, so drivers are warned), queues the row for retraining. Needs `X-Admin-Key` |
 
 Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 
@@ -90,6 +91,8 @@ Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 | Weather poll | 15 min | Open-Meteo precipitation, rain and soil moisture at the city centre; `is_raining = precipitation > 0` |
 | Traffic anomaly detector | 5 min, only while raining | Segment speed over the last 10 min at most 15% of baseline, at least 3 pings, no active report: adds a `traffic_anomaly` report (severity 2, confidence 55) |
 | Confidence decay | 15 min | `C = C0 * e^(-lambda * t)`, lambda 0.05 raining / 0.35 dry; reports below 15 close |
+| Forecast flood risk | 60 min, and at startup | Open-Meteo hourly rain + soil moisture for the next 24 h; the model scores every segment on each wet hour and keeps its worst (`forecast_flood_probability`, `forecast_peak_at`) |
+| Auto-retrain | 60 min | Not raining, no rain in the next 3 h, at least 3 new field checks, last training 12+ h ago: retrain, store the model, rescore the forecast |
 
 ### Basin scoring (`backend/services/elevation.py`)
 
@@ -141,7 +144,9 @@ python build_dataset.py --bootstrap-synthetic --database-url "$DATABASE_URL"  # 
   comparable storm crosses the 0.70 hazard line even if no one has reported it yet.
 
 The backend (`backend/services/ml_predictor.py`) loads the model at startup, rescores every
-segment on each rainy weather poll, and `POST /api/admin/retrain-model` (the dashboard's
+segment on each rainy weather poll, scores every segment ahead of the rain on each wet hour of
+the next 24 h of Open-Meteo forecast (keeping its worst hour in `forecast_flood_probability` /
+`forecast_peak_at`), retrains itself after a storm once enough new field checks are queued, and `POST /api/admin/retrain-model` (the dashboard's
 **Retrain AI Model** button) reruns `train_model.py` on all verified labels and hot-reloads it.
 
 ## Apps

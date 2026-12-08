@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     weather_poll_minutes: int = 15
     anomaly_check_minutes: int = 5
     decay_minutes: int = 15
+    # Roads are rescored on the rain forecast for the next 24 hours this often.
+    forecast_poll_minutes: int = 60
+    # Retrain automatically once a storm is over and enough new field checks are queued.
+    auto_retrain_enabled: bool = True
+    auto_retrain_min_samples: int = 3
+    auto_retrain_min_hours_between: float = 12.0
     # A weather observation older than this no longer counts as "currently raining".
     weather_stale_minutes: int = 45
 

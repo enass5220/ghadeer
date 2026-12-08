@@ -8,22 +8,24 @@ import {
 } from 'maplibre-gl'
 import { useEffect, useMemo, useRef } from 'react'
 import type { Overview, ReportProps, SegmentProps, Segments } from '../lib/api'
-import { SEVERITY, isUnconfirmedMachine } from '../lib/format'
+import { FIELD_CHECK_FROM, SEVERITY, isUnconfirmedMachine, validForecast } from '../lib/format'
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
 
-export type LayerKey = 'reports' | 'anomalies' | 'ai' | 'basins'
+export type LayerKey = 'reports' | 'anomalies' | 'forecast' | 'ai' | 'basins'
 export type Layers = Record<LayerKey, boolean>
 
 export const LAYER_INFO: { key: LayerKey; label: string; swatch: string }[] = [
   { key: 'reports', label: 'Confirmed citizen reports', swatch: 'bg-gradient-to-r from-yellow-500 via-orange-500 to-red-600' },
   { key: 'anomalies', label: 'Unconfirmed traffic anomalies', swatch: 'bg-amber-400 animate-pulse' },
-  { key: 'ai', label: 'AI flood risk (by probability)', swatch: 'bg-gradient-to-r from-green-500 via-yellow-400 to-red-600' },
+  { key: 'forecast', label: 'AI forecast risk (next 24 h)', swatch: 'bg-gradient-to-r from-yellow-400 via-orange-500 to-fuchsia-600' },
+  { key: 'ai', label: 'AI flood risk now (while raining)', swatch: 'bg-gradient-to-r from-green-500 via-yellow-400 to-red-600' },
   { key: 'basins', label: 'Chronic basins (score > 75)', swatch: 'bg-indigo-500' },
 ]
 
 const LAYER_IDS: Record<LayerKey, string[]> = {
   reports: ['report-pins'],
   anomalies: ['anomaly-lines', 'anomaly-points'],
+  forecast: ['forecast-risk'],
   ai: ['ai-risk'],
   basins: ['basins'],
 }
@@ -71,6 +73,12 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     return {
       segments: { type: 'FeatureCollection', features: segs } as FeatureCollection,
       basins: { type: 'FeatureCollection', features: segs.filter((f) => f.properties.basin_risk_score > BASIN_ABOVE) } as FeatureCollection,
+      forecast: {
+        type: 'FeatureCollection',
+        features: segs
+          .map((f) => ({ ...f, properties: { ...f.properties, forecast_risk: validForecast(f.properties) } }))
+          .filter((f) => f.properties.forecast_risk >= FIELD_CHECK_FROM),
+      } as FeatureCollection,
       anomalyLines: { type: 'FeatureCollection', features: anomalyLines } as FeatureCollection,
       anomalyPoints: { type: 'FeatureCollection', features: anomalyPoints } as FeatureCollection,
       pins: {
@@ -89,7 +97,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     let raf = 0
 
     m.on('load', () => {
-      for (const id of ['segments', 'basins', 'anomaly-lines', 'anomaly-points', 'pins']) {
+      for (const id of ['segments', 'basins', 'forecast', 'anomaly-lines', 'anomaly-points', 'pins']) {
         m.addSource(id, { type: 'geojson', data: EMPTY })
       }
       m.addLayer({
@@ -107,6 +115,17 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         paint: {
           'line-width': ['interpolate', ['linear'], ['get', 'ai_flood_probability'], 0, 3, 1, 9],
           'line-color': ['interpolate', ['linear'], ['get', 'ai_flood_probability'], 0, '#22c55e', 0.3, '#eab308', 0.6, '#f97316', 0.8, '#dc2626'],
+          'line-opacity': 0.9,
+        },
+      })
+      m.addLayer({
+        id: 'forecast-risk',
+        type: 'line',
+        source: 'forecast',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: {
+          'line-width': ['interpolate', ['linear'], ['get', 'forecast_risk'], 0.15, 5, 1, 12],
+          'line-color': ['interpolate', ['linear'], ['get', 'forecast_risk'], 0.15, '#facc15', 0.4, '#f97316', 0.7, '#c026d3'],
           'line-opacity': 0.9,
         },
       })
@@ -149,7 +168,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         }
       }
       // Topmost first, so a click on a pin over a segment selects the pin.
-      const clickable = ['report-pins', 'anomaly-points', 'anomaly-lines', 'ai-risk', 'basins']
+      const clickable = ['report-pins', 'anomaly-points', 'anomaly-lines', 'forecast-risk', 'ai-risk', 'basins']
       m.on('click', (e) => {
         const visible = clickable.filter((id) => m.getLayoutProperty(id, 'visibility') !== 'none')
         const hit = m.queryRenderedFeatures(e.point, { layers: visible })[0]
@@ -188,6 +207,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     const d = latest.current
     ;(m.getSource('segments') as GeoJSONSource).setData(d.segments)
     ;(m.getSource('basins') as GeoJSONSource).setData(d.basins)
+    ;(m.getSource('forecast') as GeoJSONSource).setData(d.forecast)
     ;(m.getSource('anomaly-lines') as GeoJSONSource).setData(d.anomalyLines)
     ;(m.getSource('anomaly-points') as GeoJSONSource).setData(d.anomalyPoints)
     ;(m.getSource('pins') as GeoJSONSource).setData(d.pins)

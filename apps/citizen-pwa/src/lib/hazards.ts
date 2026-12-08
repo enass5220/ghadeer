@@ -22,8 +22,15 @@ export const SOURCE_LABEL: Record<SourceType, string> = {
   historical_basin: 'Chronic Basin',
 }
 
-/** Machine-generated signals no driver has confirmed yet: drawn as pulsing purple pins. */
-export const isUnconfirmedSource = (s: SourceType) => s === 'traffic_anomaly' || s === 'ai_prediction'
+/**
+ * Machine-generated signals no driver or operator has confirmed yet: drawn as pulsing purple
+ * pins. An AI-flagged road confirmed on site carries a confirmation and shows as a normal pin.
+ */
+export const isUnconfirmed = (p: { source_type: SourceType; confirmations_count: number }) =>
+  (p.source_type === 'traffic_anomaly' || p.source_type === 'ai_prediction') && p.confirmations_count === 0
+
+/** An AI forecast of possible flooding: no water seen yet. */
+export const isForecast = (h: Hazard) => !isReport(h) && h.properties.risk_reason === 'forecast'
 
 /**
  * True when the hazard exceeds what this vehicle can safely drive through.
@@ -98,5 +105,6 @@ export function warningText(w: Warning): string {
     return `Warning: ${kind} flood hazard reported ${d} meters ahead. Use caution or reroute.`
   }
   const road = w.hazard.properties.road_name ? ` on ${w.hazard.properties.road_name}` : ''
+  if (isForecast(w.hazard)) return `Caution: possible flooding forecast${road} ${d} meters ahead.`
   return `Warning: flood-prone road${road} ${d} meters ahead. Use caution or reroute.`
 }

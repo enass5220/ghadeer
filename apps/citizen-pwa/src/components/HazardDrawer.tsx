@@ -1,5 +1,5 @@
 import { type Hazard, type Tier, isReport } from '../lib/api'
-import { SEVERITY, SOURCE_LABEL, UNCONFIRMED_COLOR, isUnconfirmedSource, isUnsafeFor } from '../lib/hazards'
+import { SEVERITY, SOURCE_LABEL, UNCONFIRMED_COLOR, isUnconfirmed, isUnsafeFor } from '../lib/hazards'
 import BottomSheet from './BottomSheet'
 
 interface Props {
@@ -20,6 +20,26 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
 
   if (!isReport(hazard)) {
     const p = hazard.properties
+    if (p.risk_reason === 'forecast') {
+      const at = p.forecast_peak_at
+        ? new Date(p.forecast_peak_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+        : null
+      return (
+        <BottomSheet title={p.road_name ?? 'Possible flooding'} onClose={onClose}>
+          <p className="mb-2 text-sm text-slate-700">
+            Possible flooding{at ? ` around ${at}` : ''}: the AI expects this road to flood in the coming rain. Nobody
+            has confirmed water here yet.
+          </p>
+          <div className="flex gap-4 text-sm text-slate-500">
+            <span>AI forecast {Math.round((p.forecast_flood_probability ?? 0) * 100)}%</span>
+            <span>Basin score {Math.round(p.basin_risk_score)}</span>
+          </div>
+          <p className="mt-3 rounded-xl bg-purple-50 p-3 text-sm font-medium text-purple-800">
+            Plan another route if you can. If you pass it and see water, report it.
+          </p>
+        </BottomSheet>
+      )
+    }
     return (
       <BottomSheet title={p.road_name ?? 'Flood-prone road'} onClose={onClose}>
         <p className="mb-2 text-sm text-slate-700">
@@ -36,7 +56,7 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
 
   const p = hazard.properties
   const sev = SEVERITY[p.severity_level]
-  const unconfirmed = isUnconfirmedSource(p.source_type)
+  const unconfirmed = isUnconfirmed(p)
   return (
     <BottomSheet title="Is it still flooded here?" onClose={onClose}>
       <div className="mb-3 flex items-center gap-3">

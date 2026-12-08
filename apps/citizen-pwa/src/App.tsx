@@ -9,7 +9,7 @@ import { useHazards } from './hooks/useHazards'
 import { useTelemetry } from './hooks/useTelemetry'
 import { type Severity, type Tier, submitReport, verifyReport } from './lib/api'
 import type { LngLat } from './lib/geo'
-import { hazardId, warningText } from './lib/hazards'
+import { hazardId, isForecast, warningText } from './lib/hazards'
 import { speak, unlockSpeech } from './lib/speech'
 
 const TIER_KEY = 'fg.vehicleTier'
@@ -122,6 +122,7 @@ export default function App() {
         offlineSince={offlineSince}
         gpsError={geo.error}
         hazardCount={hazards.length}
+        forecastCount={hazards.filter(isForecast).length}
       />
 
       {warning && (
