@@ -25,6 +25,7 @@ class WeatherObservation:
     rain_mm_h: float | None
     soil_moisture_m3m3: float | None
     precipitation_24h_mm: float | None = None
+    precipitation_3h_mm: float | None = None
 
     @property
     def is_raining(self) -> bool:
@@ -60,8 +61,8 @@ class RainSpan:
 async def fetch_current_weather(
     lat: float, lon: float, transport: httpx.AsyncBaseTransport | None = None
 ) -> WeatherObservation:
-    """Current precipitation (mm/h), rain, topsoil moisture and the 24 h rainfall total
-    from the keyless Open-Meteo API."""
+    """Current precipitation (mm/h), rain, topsoil moisture and the 3 h and 24 h rainfall
+    totals from the keyless Open-Meteo API."""
     params = {
         "latitude": lat,
         "longitude": lon,
@@ -88,12 +89,17 @@ async def fetch_current_weather(
         precipitation_mm_h=num("precipitation") or 0.0,
         rain_mm_h=num("rain"),
         soil_moisture_m3m3=num("soil_moisture_0_to_1cm"),
-        precipitation_24h_mm=_last_24h_total(body.get("hourly")),
+        precipitation_24h_mm=_last_hours_total(body.get("hourly"), 24),
+        precipitation_3h_mm=_last_hours_total(body.get("hourly"), 3),
     )
 
 
 def _last_24h_total(hourly: dict | None) -> float | None:
-    """Sum of hourly precipitation over the 24 hours up to the current hour."""
+    return _last_hours_total(hourly, 24)
+
+
+def _last_hours_total(hourly: dict | None, hours: int) -> float | None:
+    """Sum of hourly precipitation over the `hours` hours up to the current hour."""
     if not hourly or "time" not in hourly or "precipitation" not in hourly:
         return None
     now = datetime.now(UTC).strftime("%Y-%m-%dT%H:00")
@@ -101,7 +107,7 @@ def _last_24h_total(hourly: dict | None) -> float | None:
     if not past:
         return None
     idx = past[-1]
-    values = hourly["precipitation"][max(0, idx - 23) : idx + 1]
+    values = hourly["precipitation"][max(0, idx - hours + 1) : idx + 1]
     return round(sum(v or 0.0 for v in values), 2)
 
 
@@ -111,9 +117,9 @@ async def store_observation(session: AsyncSession, obs: WeatherObservation) -> N
             """
             INSERT INTO weather_observations (observed_at, latitude, longitude,
                 precipitation_mm_h, rain_mm_h, soil_moisture_m3m3, precipitation_24h_mm,
-                is_raining)
+                precipitation_3h_mm, is_raining)
             VALUES (:observed_at, :latitude, :longitude, :precipitation_mm_h, :rain_mm_h,
-                :soil_moisture_m3m3, :precipitation_24h_mm, :is_raining)
+                :soil_moisture_m3m3, :precipitation_24h_mm, :precipitation_3h_mm, :is_raining)
             """
         ),
         {**obs.__dict__, "is_raining": obs.is_raining},
@@ -129,7 +135,7 @@ async def latest_observation(session: AsyncSession) -> dict | None:
                     """
                 SELECT observed_at, latitude, longitude, precipitation_mm_h::float,
                        rain_mm_h::float, soil_moisture_m3m3::float,
-                       precipitation_24h_mm::float, is_raining
+                       precipitation_24h_mm::float, precipitation_3h_mm::float, is_raining
                 FROM weather_observations ORDER BY observed_at DESC LIMIT 1
                 """
                 )

@@ -80,6 +80,7 @@ class WeatherStatus(BaseModel):
     rain_mm_h: float | None
     soil_moisture_m3m3: float | None
     precipitation_24h_mm: float | None = None
+    precipitation_3h_mm: float | None = None
     is_raining: bool
     is_stale: bool
 
@@ -112,6 +113,10 @@ class ModelInfo(BaseModel):
     trained_at: str | None = None
     training_samples_count: int | None = None
     real_samples_count: int | None = None
+    real_positive_count: int | None = None
+    crowd_report_samples_count: int | None = None
+    hard_negative_samples_count: int | None = None
+    terrain_prototype_count: int | None = None
     f1_score: float | None = None
     precision: float | None = None
     recall: float | None = None

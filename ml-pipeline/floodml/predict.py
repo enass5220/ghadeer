@@ -23,3 +23,11 @@ def calibrate(raw: np.ndarray, scale_pos_weight: float) -> np.ndarray:
 def predict_proba(model: Any, meta: dict[str, Any], X) -> np.ndarray:
     raw = model.predict_proba(X)[:, 1]
     return calibrate(raw, float(meta.get("scale_pos_weight") or 1.0))
+
+
+def flood_probability(model: Any, meta: dict[str, Any], X) -> tuple[np.ndarray, np.ndarray]:
+    """(probability, terrain similarity): the calibrated model probability, raised for roads
+    whose terrain matches a confirmed Misrata flood while it rains (floodml.similarity)."""
+    from floodml.similarity import blend
+
+    return blend(predict_proba(model, meta, X), meta.get("terrain_similarity"), X)

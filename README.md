@@ -46,7 +46,8 @@ Migrations in `database/migrations/` are the schema's source of truth, run in or
 idempotent (re-running is a no-op). `001` creates the core tables; `002` adds the weather log,
 the ML retraining flag on verifications, and the timestamp used by confidence decay; `003`
 adds the 24-hour rainfall total; `004` stores retrained models so they survive restarts on
-hosts without a persistent disk. `python backend/migrate.py` applies pending files and records
+hosts without a persistent disk; `005` supports the OpenStreetMap road import; `006` adds the
+3-hour rainfall total. `python backend/migrate.py` applies pending files and records
 them in `schema_migrations` (`--status` lists them, `--seed` also loads the sample data). Tables:
 
 | table | purpose |
@@ -107,17 +108,36 @@ pip install -e .                                    # the backend installs this 
 python build_dataset.py --bootstrap-synthetic       # optional: inspect the training table as CSV
 python train_model.py --bootstrap-synthetic         # works out of the box, no database needed
 python train_model.py --bootstrap-synthetic --database-url "$DATABASE_URL" --mark-trained
+python build_dataset.py --bootstrap-synthetic --database-url "$DATABASE_URL"  # real + synthetic
 ```
 
 - **Features** (`floodml/features.py`, shared with the backend): basin score, min/max elevation,
-  relief, slope, rainfall in the last hour and 24 hours, soil moisture, and storm flashiness.
+  relief, slope, rainfall in the last 1, 3 and 24 hours, soil moisture, and storm flashiness.
+- **Real Misrata data** (`floodml/dataset.py`, read-only queries in `floodml/data.py`):
+  - operator field verifications (flooded or clear);
+  - citizen crowd reports, active or already retired, whose vote-based confidence is at
+    least 60 (filed at 75, +15 per confirmation, -25 per denial) and that no operator marked a
+    false alarm. The stored `confidence_score` is not used for this: decay drives it to ~0
+    within hours of the rain stopping, which means the water has gone, not that the report
+    was wrong. Each report is matched to its road (or the nearest within 100 m);
+  - 4 hard negatives per flood: random roads with no flood evidence, under the same rain.
+  Each flood gets the rain of its own hour from Open-Meteo's free history APIs
+  (`floodml/weather_history.py`), falling back to the nearest stored weather poll. Real rows
+  weigh 5.0, synthetic rows 1.0.
 - **Synthetic bootstrap**: hydrology-rule data (heavy rain + deep basin + low ground + wet soil =
-  flood) so the model works before real storms are verified. Verified labels are weighted 5x.
-- **Training**: `XGBClassifier` with a stratified split and `scale_pos_weight` class balancing.
+  flood) so the model works before real storms are verified.
+- **Training**: `XGBClassifier` kept small for tiny real data (depth 3, `min_child_weight` 2,
+  `reg_lambda` 2.0, 80% subsampling), with a stratified split and `scale_pos_weight` class
+  balancing.
   Logs precision, recall, F1 and feature importances. Writes `models/flood_xgb_latest.json` and
   `models/flood_xgb_latest.meta.json` (`training_samples_count`, `trained_at`, `f1_score`, ...).
 - **Calibration**: class balancing inflates raw scores, so `floodml/predict.py` converts them
   back to real flood probabilities before they become `ai_flood_probability`.
+- **Terrain similarity** (`floodml/similarity.py`): every road that really flooded becomes a
+  terrain prototype (basin score, low point, relief, slope, standardised). While it rains, a
+  road's probability is raised to `0.9 x similarity x rain match`, where rain match compares
+  the current 3-hour rain with the storm that flooded its twin. A near-identical road in a
+  comparable storm crosses the 0.70 hazard line even if no one has reported it yet.
 
 The backend (`backend/services/ml_predictor.py`) loads the model at startup, rescores every
 segment on each rainy weather poll, and `POST /api/admin/retrain-model` (the dashboard's

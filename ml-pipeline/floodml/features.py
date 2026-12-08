@@ -17,6 +17,7 @@ FEATURE_COLUMNS: list[str] = [
     "elevation_relief_m",  # max - min along the segment
     "slope_pct",  # relief / segment length * 100
     "precipitation_1h_mm",
+    "precipitation_3h_mm",  # short burst: Misrata's flash floods follow intense showers
     "precipitation_24h_mm",
     "soil_moisture_m3m3",  # topsoil saturation: wet ground cannot absorb more rain
     "rain_intensity_ratio",  # 1h share of the 24h total: how flashy the storm is
@@ -31,6 +32,7 @@ DEFAULTS = {
     "max_elevation": 10.0,
     "length_m": 100.0,
     "precipitation_1h_mm": 0.0,
+    "precipitation_3h_mm": 0.0,
     "precipitation_24h_mm": 0.0,
     "soil_moisture_m3m3": 0.25,
 }
@@ -47,13 +49,15 @@ def feature_row(row: Mapping[str, Any]) -> dict[str, float]:
     """Features for one (segment, weather) pair.
 
     Input keys: basin_risk_score, min_elevation, max_elevation, length_m,
-    precipitation_1h_mm, precipitation_24h_mm, soil_moisture_m3m3.
+    precipitation_1h_mm, precipitation_3h_mm, precipitation_24h_mm, soil_moisture_m3m3.
+    Rain totals are made consistent: 1h <= 3h <= 24h (a missing 3h total becomes the 1h value).
     """
     min_e = _num(row, "min_elevation")
     max_e = max(_num(row, "max_elevation"), min_e)
     length = max(_num(row, "length_m"), 1.0)
     p1 = max(_num(row, "precipitation_1h_mm"), 0.0)
-    p24 = max(_num(row, "precipitation_24h_mm"), p1)  # 24h total includes the last hour
+    p3 = max(_num(row, "precipitation_3h_mm"), p1)  # 3h total includes the last hour
+    p24 = max(_num(row, "precipitation_24h_mm"), p3)  # and the 24h total includes both
     return {
         "basin_risk_score": _num(row, "basin_risk_score"),
         "min_elevation_m": min_e,
@@ -61,6 +65,7 @@ def feature_row(row: Mapping[str, Any]) -> dict[str, float]:
         "elevation_relief_m": max_e - min_e,
         "slope_pct": (max_e - min_e) / length * 100,
         "precipitation_1h_mm": p1,
+        "precipitation_3h_mm": p3,
         "precipitation_24h_mm": p24,
         "soil_moisture_m3m3": _num(row, "soil_moisture_m3m3"),
         "rain_intensity_ratio": p1 / p24 if p24 > 0 else 0.0,
