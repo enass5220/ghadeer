@@ -7,11 +7,16 @@
    speed over the last 10 minutes is at most 15% of its baseline, from at least 3 pings,
    and with no active report, gets an automatic 'traffic_anomaly' report.
 3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
-   raining and 0.35 when dry; reports below 15 confidence are deactivated.
+   raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
+   time decays at the rate of the weather during it, not the weather now. A free host
+   sleeps and stops polling, so after a gap the missing hours come from Open-Meteo's hourly
+   history. Time whose weather is still unknown decays at the slow rain rate: a missing
+   reading must never retire a flood report faster than rain would.
 """
 
 import logging
 import math
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -66,6 +71,49 @@ def decay_lambda(is_raining: bool) -> float:
 def decayed_confidence(c0: float, hours: float, is_raining: bool) -> float:
     """C(t) = C0 * e^(-lambda * t), t in hours."""
     return c0 * math.exp(-decay_lambda(is_raining) * max(0.0, hours))
+
+
+def weather_segments(
+    since: datetime, now: datetime, spans: Iterable[weather.RainSpan]
+) -> list[tuple[float, bool | None]]:
+    """Split [since, now] into (hours, is_raining) pieces; None marks time no span covers."""
+    pieces: list[tuple[float, bool | None]] = []
+
+    def add(a: datetime, b: datetime, state: bool | None) -> None:
+        if b > a:
+            pieces.append(((b - a).total_seconds() / 3600, state))
+
+    cursor = since
+    for span in sorted(spans, key=lambda x: x.start):
+        if cursor >= now:
+            break
+        if span.end <= cursor:
+            continue
+        start = min(max(span.start, cursor), now)
+        add(cursor, start, None)
+        end = min(span.end, now)
+        add(start, end, span.is_raining)
+        cursor = max(cursor, end)
+    add(cursor, now, None)
+    return pieces
+
+
+def decay_exponent(
+    since: datetime,
+    now: datetime,
+    spans: Iterable[weather.RainSpan],
+    unknown_raining: bool = True,
+) -> float:
+    """Integral of lambda over [since, now], in hours: each span at its own rate, and time
+    no span covers at the rate for `unknown_raining` (rain by default)."""
+    return sum(
+        decay_lambda(unknown_raining if state is None else state) * hours
+        for hours, state in weather_segments(since, now, spans)
+    )
+
+
+def unknown_hours(since: datetime, now: datetime, spans: Iterable[weather.RainSpan]) -> float:
+    return sum(h for h, state in weather_segments(since, now, spans) if state is None)
 
 
 # --------------------------------------------------------------------------- jobs (core)
@@ -151,10 +199,18 @@ async def run_traffic_anomaly_check(session: AsyncSession, is_raining: bool) -> 
 
 
 async def run_confidence_decay(
-    session: AsyncSession, is_raining: bool, now: datetime | None = None
+    session: AsyncSession,
+    is_raining: bool | None = None,
+    now: datetime | None = None,
+    spans: list[weather.RainSpan] | None = None,
 ) -> dict[str, int]:
-    """Decay every active report since its confidence was last set; retire those below 15."""
+    """Decay every active report since its confidence was last set; retire those below 15.
+
+    With `spans`, each stretch decays at the weather of that stretch (unknown time at the
+    rain rate). Without, the whole interval uses `is_raining` (rain when None).
+    """
     now = now or datetime.now(UTC)
+    unknown_raining = True if is_raining is None or spans is not None else is_raining
     rows = (
         (
             await session.execute(
@@ -172,8 +228,8 @@ async def run_confidence_decay(
     )
     updates = []
     for r in rows:
-        hours = (now - r["since"]).total_seconds() / 3600
-        c = round(decayed_confidence(r["c"], hours, is_raining), 2)
+        exponent = decay_exponent(r["since"], now, spans or [], unknown_raining)
+        c = round(r["c"] * math.exp(-exponent), 2)
         updates.append({"id": r["report_id"], "c": c, "active": c >= DEACTIVATE_BELOW, "now": now})
     if updates:
         await session.execute(
@@ -222,12 +278,55 @@ async def traffic_anomaly_job() -> None:
         log.info("Traffic anomalies flagged on segments %s", flagged)
 
 
+async def oldest_decay_start(session: AsyncSession) -> datetime | None:
+    return (
+        await session.execute(
+            text(
+                "SELECT MIN(COALESCE(confidence_updated_at, last_confirmed_at)) "
+                "FROM flood_reports WHERE is_active"
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def rain_history(
+    session: AsyncSession,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[weather.RainSpan]:
+    """The weather since the oldest active report was last decayed.
+
+    Normally the stored 15-minute observations cover it. When they leave a hole (the server
+    slept, or polls failed, for longer than the stale window), Open-Meteo's hourly history
+    is fetched for the whole window instead; if that fails too, the stored rows are used and
+    the hole decays at the rain rate.
+    """
+    now = now or datetime.now(UTC)
+    since = await oldest_decay_start(session)
+    if since is None:
+        return []
+    stored = await weather.stored_rain_spans(session, since, now)
+    if unknown_hours(since, now, stored) == 0:
+        return stored  # the stored rows cover the whole window
+    s = get_settings()
+    try:
+        history = await weather.fetch_rain_history(
+            s.city_center_lat, s.city_center_lon, since, now, transport
+        )
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        log.warning("Rain history fetch failed, unknown hours decay at the rain rate: %s", exc)
+        return stored
+    log.info("Backfilled %d hours of rain history since %s", len(history), since.isoformat())
+    return history
+
+
 async def decay_job() -> None:
-    raining = await _raining()
+    now = datetime.now(UTC)
     async with SessionLocal() as session:
-        result = await run_confidence_decay(session, raining)
+        spans = await rain_history(session, now)
+        result = await run_confidence_decay(session, now=now, spans=spans)
         await session.commit()
-    log.info("Confidence decay (raining=%s): %s", raining, result)
+    log.info("Confidence decay over %d weather spans: %s", len(spans), result)
 
 
 def build_scheduler() -> AsyncIOScheduler:

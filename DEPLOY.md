@@ -71,6 +71,9 @@ Neon suspends idle compute after 5 minutes and wakes it in about a second on the
 
 A free Render service sleeps after 15 minutes without traffic and takes about a minute to
 wake. While it sleeps, the weather poll, traffic-anomaly check and confidence decay don't run.
+Confidence decay catches up correctly on waking: it fetches Open-Meteo's hourly rain history
+for the hours it slept, so a rainy night does not retire reports at the dry rate. Hours whose
+weather is still unknown decay at the slow rain rate.
 To keep it awake, create a free job at [cron-job.org](https://cron-job.org) (or UptimeRobot)
 that requests `https://<service>.onrender.com/api/health` **every 10 minutes**.
 

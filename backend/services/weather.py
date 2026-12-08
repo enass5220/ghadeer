@@ -1,5 +1,11 @@
-"""Open-Meteo current conditions: fetch, persist, and an in-process `is_raining` cache."""
+"""Open-Meteo current conditions: fetch, persist, and an in-process `is_raining` cache.
 
+Also the rain history used by confidence decay: hour-by-hour Open-Meteo precipitation for a
+past window (to cover the hours a sleeping free-tier server never polled), and the stored
+observations as a fallback.
+"""
+
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -37,6 +43,18 @@ class WeatherCache:
 
 
 cache = WeatherCache()
+
+# Open-Meteo's forecast endpoint serves at most this many past days.
+MAX_PAST_DAYS = 92
+
+
+@dataclass(frozen=True)
+class RainSpan:
+    """A stretch of time whose weather is known: raining or dry throughout."""
+
+    start: datetime
+    end: datetime
+    is_raining: bool
 
 
 async def fetch_current_weather(
@@ -133,3 +151,70 @@ async def is_raining_now(session: AsyncSession) -> bool:
     """
     obs = await latest_observation(session)
     return bool(obs and obs["is_raining"] and not obs["is_stale"])
+
+
+async def fetch_rain_history(
+    lat: float,
+    lon: float,
+    since: datetime,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> list[RainSpan]:
+    """Hourly rain/dry spans from `since` to `now`, from Open-Meteo's keyless forecast API.
+
+    Each hourly value is the precipitation of the preceding hour, so the value stamped T
+    covers [T - 1h, T]. Hours with no value are left out (unknown).
+    """
+    now = now or datetime.now(UTC)
+    days = math.ceil(max(0.0, (now - since).total_seconds()) / 86400) + 1
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": "precipitation",
+        "past_days": min(MAX_PAST_DAYS, days),
+        "forecast_days": 1,
+        "timezone": "UTC",
+    }
+    async with httpx.AsyncClient(timeout=15, transport=transport) as client:
+        resp = await client.get(get_settings().open_meteo_forecast_url, params=params)
+        resp.raise_for_status()
+    hourly = resp.json()["hourly"]
+    spans = []
+    for stamp, mm in zip(hourly["time"], hourly["precipitation"], strict=True):
+        if mm is None:
+            continue
+        end = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+        start = end - timedelta(hours=1)
+        if end <= since or start >= now:
+            continue
+        spans.append(RainSpan(start, end, float(mm) > 0))
+    return spans
+
+
+async def stored_rain_spans(
+    session: AsyncSession, since: datetime, now: datetime | None = None
+) -> list[RainSpan]:
+    """Spans from the stored observations: each one holds until the next observation, but
+    never longer than the stale window. Time past that window is left out (unknown)."""
+    now = now or datetime.now(UTC)
+    stale_after = timedelta(minutes=get_settings().weather_stale_minutes)
+    rows = (
+        await session.execute(
+            text(
+                """
+                SELECT observed_at, is_raining FROM weather_observations
+                WHERE observed_at >= :from AND observed_at <= :now
+                ORDER BY observed_at
+                """
+            ),
+            {"from": since - stale_after, "now": now},
+        )
+    ).all()
+    spans = []
+    for i, (observed_at, raining) in enumerate(rows):
+        end = observed_at + stale_after
+        if i + 1 < len(rows):
+            end = min(end, rows[i + 1][0])
+        if end > observed_at:
+            spans.append(RainSpan(observed_at, end, bool(raining)))
+    return spans
