@@ -2,6 +2,8 @@
 
 - While it rains, `score_segments` runs the exported XGBoost model on every road segment
   (current rainfall + terrain features) and writes road_segments.ai_flood_probability.
+  Roads whose terrain matches a road citizens or operators confirmed flooded are raised
+  towards the hazard threshold in a comparable storm (floodml.similarity).
 - `retrain` runs ml-pipeline/train_model.py on the collected ground-truth labels (plus the
   synthetic bootstrap) in a subprocess, then hot-reloads the new model in this process.
 
@@ -38,6 +40,7 @@ class RainInputs:
     precipitation_1h_mm: float
     precipitation_24h_mm: float | None
     soil_moisture_m3m3: float | None
+    precipitation_3h_mm: float | None = None
 
 
 class FloodPredictor:
@@ -79,15 +82,19 @@ class FloodPredictor:
         if self._model is None:
             raise RuntimeError(self.error or "model not loaded")
         from floodml.features import build_features
-        from floodml.predict import predict_proba
+        from floodml.predict import flood_probability
 
-        return [float(p) for p in predict_proba(self._model, self.meta, build_features(rows))]
+        probs, _ = flood_probability(self._model, self.meta, build_features(rows))
+        return [float(p) for p in probs]
 
     def info(self) -> dict[str, Any]:
         keys = (
             "trained_at",
             "training_samples_count",
             "real_samples_count",
+            "real_positive_count",
+            "crowd_report_samples_count",
+            "hard_negative_samples_count",
             "f1_score",
             "precision",
             "recall",
@@ -98,6 +105,9 @@ class FloodPredictor:
             "model_path": str(self.model_path),
             "error": self.error,
             **{k: self.meta.get(k) for k in keys},
+            "terrain_prototype_count": (self.meta.get("terrain_similarity") or {}).get(
+                "prototype_count"
+            ),
         }
 
 
@@ -125,6 +135,7 @@ async def score_segments(session: AsyncSession, rain: RainInputs) -> int:
             **s,
             "precipitation_1h_mm": rain.precipitation_1h_mm,
             "precipitation_24h_mm": rain.precipitation_24h_mm,
+            "precipitation_3h_mm": rain.precipitation_3h_mm,
             "soil_moisture_m3m3": rain.soil_moisture_m3m3,
         }
         for s in segments
@@ -181,6 +192,12 @@ async def restore_model_from_db(session: AsyncSession) -> bool:
         )
     ).one_or_none()
     if row is None:
+        return False
+    from floodml.features import FEATURE_COLUMNS
+
+    if row.meta.get("feature_columns") != FEATURE_COLUMNS:
+        # Trained before a feature change (e.g. the 3h rain total): keep the baked model.
+        log.warning("Stored model uses another feature set; retrain to replace it")
         return False
     predictor = get_predictor()
     stored_at = str(row.meta.get("trained_at") or "")

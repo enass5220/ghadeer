@@ -136,6 +136,7 @@ def rain_inputs(obs: weather.WeatherObservation) -> ml_predictor.RainInputs:
     return ml_predictor.RainInputs(
         precipitation_1h_mm=obs.precipitation_mm_h,
         precipitation_24h_mm=obs.precipitation_24h_mm,
+        precipitation_3h_mm=obs.precipitation_3h_mm,
         soil_moisture_m3m3=obs.soil_moisture_m3m3,
     )
 

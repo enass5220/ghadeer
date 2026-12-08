@@ -185,6 +185,8 @@ python -m scripts.import_osm_roads --replace-placeholders
 python -m scripts.import_osm_roads --help                  # bbox, road classes, budget, --prune
 ```
 
+From the repository root, `python scripts/import_osm_roads.py ...` runs the same importer.
+
 Keep `SEED_SAMPLE_DATA=false` on Render afterwards, or the next deploy re-adds the sample roads.
 
 ---

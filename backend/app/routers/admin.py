@@ -106,6 +106,7 @@ async def retrain_model(session: AsyncSession = Depends(get_session)) -> Retrain
             ml_predictor.RainInputs(
                 precipitation_1h_mm=weather["precipitation_mm_h"],
                 precipitation_24h_mm=weather["precipitation_24h_mm"],
+                precipitation_3h_mm=weather["precipitation_3h_mm"],
                 soil_moisture_m3m3=weather["soil_moisture_m3m3"],
             ),
         )
