@@ -21,8 +21,22 @@ def test_basin_formula_by_hand():
     assert m.delta_h == pytest.approx(5.7)
     assert m.steepness_ratio == pytest.approx(5.7 / 200)
     assert m.depression_depth == pytest.approx(13.0 - 9.2)
-    expected = 0.7 * (13.0 - 9.2) + 0.3 * (5.7 / 200) * 100
-    assert m.basin_score == pytest.approx(round(expected, 2))
+    expected = 20 * (13.0 - 9.2) + 300 * 5.7 / 200
+    assert m.basin_score == pytest.approx(round(expected, 2))  # 84.55: past the 75 cutoff
+
+
+def test_short_segment_length_floored_at_dem_resolution():
+    # 10 m piece across a 1 m step: steepness counts as 1/90, not 1/10.
+    m = compute_basin_metrics([10.0, 11.0], 10.0, [10.0])
+    assert m.steepness_ratio == pytest.approx(0.1)
+    assert m.basin_score == pytest.approx(round(300 / 90, 2))
+
+
+def test_misrata_scale_cutoffs():
+    flat = [10.0, 10.0]
+    assert compute_basin_metrics(flat, 250.0, [13.5]).basin_score < 75  # 3.5 m sag: 70
+    assert compute_basin_metrics(flat, 250.0, [14.0]).basin_score > 75  # 4 m sag: 80
+    assert compute_basin_metrics(flat, 250.0, [15.0]).basin_score == 100.0
 
 
 def test_basin_score_clamped_to_100():
@@ -40,7 +54,7 @@ def test_basin_score_clamped_to_0_on_a_crest():
 def test_flat_road_scores_only_its_depression():
     m = compute_basin_metrics([10.0, 10.0, 10.0], 500.0, [12.0])
     assert m.delta_h == 0 and m.steepness_ratio == 0
-    assert m.basin_score == pytest.approx(1.4)
+    assert m.basin_score == pytest.approx(40.0)
 
 
 @pytest.mark.parametrize(
@@ -105,6 +119,10 @@ async def test_score_segment_on_synthetic_bowl():
     assert result.neighborhood_avg_m == pytest.approx(15.0)
     assert result.metrics.depression_depth == pytest.approx(6.0, abs=0.7)
     assert result.profile[0]["dist_m"] == 0.0
-    expected = 0.7 * result.metrics.depression_depth + 30 * result.metrics.steepness_ratio
+    expected = min(
+        100.0,
+        20 * result.metrics.depression_depth
+        + 300 * result.metrics.delta_h / max(result.length_m, 90.0),
+    )
     assert result.metrics.basin_score == pytest.approx(expected, abs=0.01)
     assert not math.isnan(result.metrics.basin_score)

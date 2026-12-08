@@ -5,7 +5,12 @@ For a road segment with elevation samples E along its length L (metres):
     delta_h   = max(E) - min(E)
     S         = delta_h / L                                  (steepness ratio)
     D         = AvgNeighborhoodElevation - min(E)            (depression depth, metres)
-    B_score   = clamp(0.7 * D + 0.3 * S * 100, 0, 100)
+    B_score   = clamp(20 * D + 300 * delta_h / max(L, 90), 0, 100)
+
+Scaled to Misrata's real terrain: a sag ~3.5 m below its surroundings scores past the
+75 hazard cutoff (about the deepest 1-2% of main-road segments), 5 m saturates. L is
+floored at 90 m, the resolution of the Copernicus GLO-90 DEM Open-Meteo serves, so a
+short piece crossing one 1 m elevation step does not read as a steep ramp.
 
 The neighbourhood is a ring of points around the segment's lowest sample, so D says
 how far the low point sits below its surroundings: a sag that collects water.
@@ -29,6 +34,9 @@ OPEN_METEO_MAX_COORDS = 100  # per request
 DEFAULT_SAMPLE_SPACING_M = 20.0
 DEFAULT_NEIGHBORHOOD_RADIUS_M = 150.0
 NEIGHBORHOOD_POINTS = 8
+DEPTH_WEIGHT = 20.0  # score points per metre of depression
+STEEPNESS_WEIGHT = 300.0  # score points per unit of delta_h / max(L, DEM_RESOLUTION_M)
+DEM_RESOLUTION_M = 90.0
 
 
 @dataclass(frozen=True)
@@ -64,7 +72,8 @@ def compute_basin_metrics(
     delta_h = e_max - e_min
     steepness = delta_h / length_m
     depression = sum(neighborhood_elevations) / len(neighborhood_elevations) - e_min
-    score = min(100.0, max(0.0, 0.7 * depression + 0.3 * steepness * 100))
+    raw = DEPTH_WEIGHT * depression + STEEPNESS_WEIGHT * delta_h / max(length_m, DEM_RESOLUTION_M)
+    score = min(100.0, max(0.0, raw))
     return BasinMetrics(
         delta_h=round(delta_h, 3),
         steepness_ratio=round(steepness, 6),
