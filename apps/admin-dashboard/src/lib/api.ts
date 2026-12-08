@@ -16,7 +16,16 @@ export interface SegmentProps {
   ai_flood_probability: number
   forecast_flood_probability?: number
   forecast_peak_at?: string | null
+  /** Times an operator confirmed this road flooded: a known flood spot when > 0. */
+  known_flood_count?: number
   last_verified_at?: string | null
+}
+
+/** A road with water an operator confirmed 12+ hours ago: is it still flooded? */
+export interface RecheckProps extends SegmentProps {
+  field_verified_at: string
+  severity_level: 1 | 2 | 3
+  active_reports: number
 }
 
 /** A road on the field-check list: its risk now or in the next 24 h, worst first. */
@@ -102,6 +111,7 @@ export interface Stats {
 export type Segments = FeatureCollection<LineString, SegmentProps>
 export type Reports = FeatureCollection<Point, ReportProps>
 export type FieldChecks = FeatureCollection<LineString, FieldCheckProps>
+export type Rechecks = FeatureCollection<LineString, RecheckProps>
 
 export interface Overview {
   weather: WeatherStatus | null
@@ -113,6 +123,7 @@ export interface Overview {
   needs_verification_segments: Segments
   forecast: ForecastStatus | null
   field_check_segments: FieldChecks
+  recheck_segments: Rechecks
   recent_verifications: Verification[]
   model: ModelInfo
 }

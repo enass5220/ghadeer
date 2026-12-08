@@ -33,7 +33,9 @@ export interface SegmentHazardProps {
   forecast_flood_probability?: number
   /** The forecast hour this road is most at risk (risk_reason 'forecast'). */
   forecast_peak_at?: string | null
-  risk_reason: 'basin' | 'ai' | 'forecast'
+  /** known_flood: an operator has confirmed this road flooded before. */
+  risk_reason: 'basin' | 'known_flood' | 'ai' | 'forecast'
+  known_flood_count?: number
 }
 
 export type ReportHazard = Feature<Point, ReportHazardProps>
@@ -50,6 +52,7 @@ export interface RoadSegmentProps {
   road_name: string | null
   basin_risk_score: number
   ai_flood_probability: number
+  known_flood_count?: number
 }
 export type RoadSegments = FeatureCollection<LineString, RoadSegmentProps>
 

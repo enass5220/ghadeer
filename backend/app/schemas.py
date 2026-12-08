@@ -81,6 +81,7 @@ class WeatherStatus(BaseModel):
     soil_moisture_m3m3: float | None
     precipitation_24h_mm: float | None = None
     precipitation_3h_mm: float | None = None
+    precipitation_72h_mm: float | None = None
     is_raining: bool
     is_stale: bool
 
@@ -158,6 +159,10 @@ class AdminOverview(BaseModel):
         description="Roads most likely to flood now or in the next 24 h, worst first, "
         "not field-checked in the last 6 hours"
     )
+    recheck_segments: FeatureCollection = Field(
+        default_factory=lambda: FeatureCollection(features=[]),
+        description="Roads with operator-confirmed water last confirmed 12+ hours ago",
+    )
     needs_verification_segments: FeatureCollection = Field(
         description="AI probability >= 0.70 and no field check in the last 6 hours"
     )
@@ -185,8 +190,8 @@ class FieldVerifyCreate(BaseModel):
     precipitation_24h_mm: float | None = Field(default=None, ge=0)
     severity_level: Literal[1, 2, 3] = Field(
         default=2,
-        description="Flooded with no active report on the road: depth of the report created "
-        "so drivers are warned (1 shallow, 2 curb-high, 3 impassable)",
+        description="Flooded: water depth (1 shallow, 2 curb-high, 3 impassable). Sets the "
+        "report created on a road with none; when given, also updates linked reports",
     )
     admin_notes: str | None = None
     verified_by: str | None = Field(default=None, max_length=100)

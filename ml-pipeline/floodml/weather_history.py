@@ -6,6 +6,7 @@ that caused it. For each event time this module returns, at the event's location
     precipitation_1h_mm   rain in the hour that contains the event
     precipitation_3h_mm   that hour and the two before it
     precipitation_24h_mm  that hour and the 23 before it
+    precipitation_72h_mm  that hour and the 71 before it (water lingers for days)
     soil_moisture_m3m3    topsoil moisture in that hour
 
 Open-Meteo stamps an hourly value T with the rain of the hour ending at T, so an event at
@@ -44,6 +45,7 @@ WEATHER_COLUMNS = (
     "precipitation_1h_mm",
     "precipitation_3h_mm",
     "precipitation_24h_mm",
+    "precipitation_72h_mm",
     "soil_moisture_m3m3",
 )
 
@@ -54,6 +56,7 @@ class EventWeather:
     precipitation_3h_mm: float
     precipitation_24h_mm: float
     soil_moisture_m3m3: float | None
+    precipitation_72h_mm: float | None = None
 
 
 Hourly = dict[datetime, tuple[float | None, float | None]]  # hour stamp -> (precip, soil)
@@ -67,7 +70,7 @@ def event_hour(ts: datetime) -> datetime:
 
 
 def totals_at(hourly: Hourly, hour: datetime) -> EventWeather | None:
-    """1h / 3h / 24h totals ending at `hour`. None if the event's own hour is missing;
+    """1h / 3h / 24h / 72h totals ending at `hour`. None if the event's own hour is missing;
     other missing hours count as dry."""
     own = hourly.get(hour)
     if own is None or own[0] is None:
@@ -82,6 +85,7 @@ def totals_at(hourly: Hourly, hour: datetime) -> EventWeather | None:
         precipitation_3h_mm=total(3),
         precipitation_24h_mm=total(24),
         soil_moisture_m3m3=None if own[1] is None else float(own[1]),
+        precipitation_72h_mm=total(72),
     )
 
 
@@ -143,7 +147,7 @@ def backfill(
     client = client or httpx.Client(timeout=30, headers={"User-Agent": "FloodGuard-ml/1.0"})
     try:
         for ((lat, lon), archive), idx in groups.items():
-            start = min(hours[i] for i in idx) - timedelta(hours=24)
+            start = min(hours[i] for i in idx) - timedelta(hours=72)
             end = max(hours[i] for i in idx)
             try:
                 hourly = fetch_hourly(client, lat, lon, start.date(), end.date(), archive)

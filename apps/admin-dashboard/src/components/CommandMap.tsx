@@ -19,7 +19,7 @@ export const LAYER_INFO: { key: LayerKey; label: string; swatch: string }[] = [
   { key: 'anomalies', label: 'Unconfirmed traffic anomalies', swatch: 'bg-amber-400 animate-pulse' },
   { key: 'forecast', label: 'AI forecast risk (next 24 h)', swatch: 'bg-gradient-to-r from-yellow-400 via-orange-500 to-fuchsia-600' },
   { key: 'ai', label: 'AI flood risk now (while raining)', swatch: 'bg-gradient-to-r from-green-500 via-yellow-400 to-red-600' },
-  { key: 'basins', label: 'Chronic basins (score > 75)', swatch: 'bg-indigo-500' },
+  { key: 'basins', label: 'Chronic basins & known flood spots', swatch: 'bg-gradient-to-r from-indigo-500 to-cyan-400' },
 ]
 
 const LAYER_IDS: Record<LayerKey, string[]> = {
@@ -72,7 +72,12 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     const pins = (overview?.active_reports.features ?? []).filter((f) => !isUnconfirmedMachine(f.properties))
     return {
       segments: { type: 'FeatureCollection', features: segs } as FeatureCollection,
-      basins: { type: 'FeatureCollection', features: segs.filter((f) => f.properties.basin_risk_score > BASIN_ABOVE) } as FeatureCollection,
+      basins: {
+        type: 'FeatureCollection',
+        features: segs
+          .filter((f) => f.properties.basin_risk_score > BASIN_ABOVE || (f.properties.known_flood_count ?? 0) > 0)
+          .map((f) => ({ ...f, properties: { ...f.properties, known: (f.properties.known_flood_count ?? 0) > 0 } })),
+      } as FeatureCollection,
       forecast: {
         type: 'FeatureCollection',
         features: segs
@@ -100,12 +105,21 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
       for (const id of ['segments', 'basins', 'forecast', 'anomaly-lines', 'anomaly-points', 'pins']) {
         m.addSource(id, { type: 'geojson', data: EMPTY })
       }
+      // Every road, faint: click any road to mark it flooded or clear.
+      m.addLayer({
+        id: 'roads',
+        type: 'line',
+        source: 'segments',
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': '#94a3b8', 'line-width': ['interpolate', ['linear'], ['zoom'], 11, 1.5, 16, 6], 'line-opacity': 0.35 },
+      })
       m.addLayer({
         id: 'basins',
         type: 'line',
         source: 'basins',
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#6366f1', 'line-width': 16, 'line-opacity': 0.45, 'line-blur': 2 },
+        // indigo: terrain basin; cyan: a road an operator has confirmed flooded
+        paint: { 'line-color': ['case', ['get', 'known'], '#22d3ee', '#6366f1'], 'line-width': 16, 'line-opacity': 0.45, 'line-blur': 2 },
       })
       m.addLayer({
         id: 'ai-risk',
@@ -168,7 +182,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         }
       }
       // Topmost first, so a click on a pin over a segment selects the pin.
-      const clickable = ['report-pins', 'anomaly-points', 'anomaly-lines', 'forecast-risk', 'ai-risk', 'basins']
+      const clickable = ['report-pins', 'anomaly-points', 'anomaly-lines', 'forecast-risk', 'ai-risk', 'basins', 'roads']
       m.on('click', (e) => {
         const visible = clickable.filter((id) => m.getLayoutProperty(id, 'visibility') !== 'none')
         const hit = m.queryRenderedFeatures(e.point, { layers: visible })[0]

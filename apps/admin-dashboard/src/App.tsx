@@ -100,6 +100,17 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
     }
   }
 
+  const [quickSaving, setQuickSaving] = useState(false)
+  const quickFromMap = async (segment: SegmentProps, flooded: boolean) => {
+    setQuickSaving(true)
+    try {
+      await quickVerify(segment, flooded)
+      setSelectedSegmentId(null)
+    } finally {
+      setQuickSaving(false)
+    }
+  }
+
   const refreshForecast = async () => {
     setRefreshingForecast(true)
     try {
@@ -152,22 +163,43 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
                   ×
                 </button>
               </div>
+              {(selected.known_flood_count ?? 0) > 0 && (
+                <p className="mb-1 text-xs font-medium text-cyan-300">
+                  Known flood spot · confirmed flooded {selected.known_flood_count}×
+                </p>
+              )}
               <p className="mb-3 text-xs text-slate-400">
                 AI now {pct(selected.ai_flood_probability)} · forecast {pct(validForecast(selected))} · basin {Math.round(selected.basin_risk_score)} · elevation{' '}
                 {selected.min_elevation ?? '?'}–{selected.max_elevation ?? '?'} m
                 {selectedSegmentId?.reportId && ' · unconfirmed traffic anomaly'}
               </p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  disabled={quickSaving}
+                  onClick={() => void quickFromMap(selected, true)}
+                  className="rounded-lg bg-red-600 py-2 text-sm font-bold hover:bg-red-500 disabled:opacity-50"
+                >
+                  Flooded now
+                </button>
+                <button
+                  disabled={quickSaving}
+                  onClick={() => void quickFromMap(selected, false)}
+                  className="rounded-lg bg-emerald-600 py-2 text-sm font-bold hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  Clear
+                </button>
+              </div>
               <button
                 onClick={() =>
                   setVerifyTarget({
                     segment: selected,
                     reportId: selectedSegmentId?.reportId,
-                    context: selectedSegmentId?.reportId ? 'Traffic anomaly' : 'AI prediction',
+                    context: selectedSegmentId?.reportId ? 'Traffic anomaly' : 'Map',
                   })
                 }
-                className="w-full rounded-lg bg-blue-600 py-2 text-sm font-semibold hover:bg-blue-500"
+                className="mt-2 w-full rounded-lg py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
-                Verify in Field
+                Add notes / depth…
               </button>
             </div>
           )}

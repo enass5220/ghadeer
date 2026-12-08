@@ -46,6 +46,7 @@ def test_event_hour_is_the_hour_containing_the_event():
 def test_totals_at_sums_1h_3h_24h():
     h15 = datetime(2026, 12, 7, 15, tzinfo=UTC)
     hourly = {h15 - timedelta(hours=k): (1.0, 0.3) for k in range(30)}
+    hourly[h15 - timedelta(hours=50)] = (20.0, 0.3)  # a storm two days earlier
     hourly[h15] = (6.0, 0.35)
     hourly[h15 - timedelta(hours=2)] = (4.0, 0.3)
     w = wh.totals_at(hourly, h15)
@@ -55,6 +56,7 @@ def test_totals_at_sums_1h_3h_24h():
         6.0 + 4.0 + 22 * 1.0,
     )
     assert w.soil_moisture_m3m3 == 0.35
+    assert w.precipitation_72h_mm == 6.0 + 4.0 + 28 * 1.0 + 20.0  # missing hours count as dry
     assert wh.totals_at(hourly, h15 + timedelta(hours=1)) is None  # hour not served yet
 
 
@@ -70,7 +72,7 @@ def test_backfill_groups_requests_and_routes_old_events_to_archive():
         soil = wh.ARCHIVE_SOIL if archive else wh.FORECAST_SOIL
         assert q["hourly"] == f"precipitation,{soil}" and q["timezone"] == "UTC"
         start = datetime.fromisoformat(q["start_date"]).replace(tzinfo=UTC)
-        return httpx.Response(200, json=hourly_body(start, 72, {h15: 12.5, old: 3.0}, soil))
+        return httpx.Response(200, json=hourly_body(start, 120, {h15: 12.5, old: 3.0}, soil))
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     got = wh.backfill(

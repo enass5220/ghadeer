@@ -43,7 +43,11 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
     return (
       <BottomSheet title={p.road_name ?? 'Flood-prone road'} onClose={onClose}>
         <p className="mb-2 text-sm text-slate-700">
-          {p.risk_reason === 'basin' ? 'Chronic Basin: this road dips and floods in heavy rain.' : 'AI Forecast: high flood risk during this rain.'}
+          {p.risk_reason === 'basin'
+            ? 'Chronic Basin: this road dips and floods in heavy rain.'
+            : p.risk_reason === 'known_flood'
+              ? 'Known flood spot: this road has been confirmed flooded before.'
+              : 'AI Forecast: high flood risk during this rain.'}
         </p>
         <div className="flex gap-4 text-sm text-slate-500">
           <span>Basin score {Math.round(p.basin_risk_score)}</span>

@@ -172,7 +172,7 @@ async def test_raining_feed_keeps_basins_and_adds_forecast(client, db_session):
     await set_weather(db_session, precipitation=3.0)
     await _set_forecast(db_session, 4, 0.75, peak_in_hours=1)
     segs = _segments((await client.get("/api/hazards/active")).json())
-    assert set(segs) == {1, 4, 6}
+    assert set(segs) == {1, 2, 4, 6}
     assert segs[1]["risk_reason"] == "basin" and segs[4]["risk_reason"] == "forecast"
 
 
@@ -298,3 +298,22 @@ async def test_auto_retrain_after_the_storm(db_session, monkeypatch):
     await db_session.execute(text("DELETE FROM weather_observations"))
     assert await run_auto_retrain(db_session) is True
     assert calls == [1]
+
+
+async def test_outdated_stored_model_is_retrained_without_new_checks(db_session, monkeypatch):
+    calls = []
+
+    async def fake_retrain():
+        calls.append(1)
+        return {}, ""
+
+    async def fake_save(session):
+        return 1
+
+    monkeypatch.setattr(ml_predictor, "retrain", fake_retrain)
+    monkeypatch.setattr(ml_predictor, "save_model_to_db", fake_save)
+    monkeypatch.setattr(scheduler, "_hours_since_trained", lambda now: 1.0)  # baked at deploy
+    monkeypatch.setattr(ml_predictor, "stored_model_outdated", True)
+    await _queue_checks(db_session, 0)
+    assert await run_auto_retrain(db_session) is True
+    assert calls == [1] and ml_predictor.stored_model_outdated is False

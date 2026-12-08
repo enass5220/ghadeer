@@ -26,6 +26,7 @@ class WeatherObservation:
     soil_moisture_m3m3: float | None
     precipitation_24h_mm: float | None = None
     precipitation_3h_mm: float | None = None
+    precipitation_72h_mm: float | None = None
 
     @property
     def is_raining(self) -> bool:
@@ -61,14 +62,14 @@ class RainSpan:
 async def fetch_current_weather(
     lat: float, lon: float, transport: httpx.AsyncBaseTransport | None = None
 ) -> WeatherObservation:
-    """Current precipitation (mm/h), rain, topsoil moisture and the 3 h and 24 h rainfall
-    totals from the keyless Open-Meteo API."""
+    """Current precipitation (mm/h), rain, topsoil moisture and the 3 h, 24 h and 72 h
+    rainfall totals from the keyless Open-Meteo API."""
     params = {
         "latitude": lat,
         "longitude": lon,
         "current": "precipitation,rain,soil_moisture_0_to_1cm",
         "hourly": "precipitation",
-        "past_days": 1,
+        "past_days": 3,
         "forecast_days": 1,
         "timezone": "UTC",
     }
@@ -91,6 +92,7 @@ async def fetch_current_weather(
         soil_moisture_m3m3=num("soil_moisture_0_to_1cm"),
         precipitation_24h_mm=_last_hours_total(body.get("hourly"), 24),
         precipitation_3h_mm=_last_hours_total(body.get("hourly"), 3),
+        precipitation_72h_mm=_last_hours_total(body.get("hourly"), 72),
     )
 
 
@@ -117,9 +119,10 @@ async def store_observation(session: AsyncSession, obs: WeatherObservation) -> N
             """
             INSERT INTO weather_observations (observed_at, latitude, longitude,
                 precipitation_mm_h, rain_mm_h, soil_moisture_m3m3, precipitation_24h_mm,
-                precipitation_3h_mm, is_raining)
+                precipitation_3h_mm, precipitation_72h_mm, is_raining)
             VALUES (:observed_at, :latitude, :longitude, :precipitation_mm_h, :rain_mm_h,
-                :soil_moisture_m3m3, :precipitation_24h_mm, :precipitation_3h_mm, :is_raining)
+                :soil_moisture_m3m3, :precipitation_24h_mm, :precipitation_3h_mm,
+                :precipitation_72h_mm, :is_raining)
             """
         ),
         {**obs.__dict__, "is_raining": obs.is_raining},
@@ -135,7 +138,8 @@ async def latest_observation(session: AsyncSession) -> dict | None:
                     """
                 SELECT observed_at, latitude, longitude, precipitation_mm_h::float,
                        rain_mm_h::float, soil_moisture_m3m3::float,
-                       precipitation_24h_mm::float, precipitation_3h_mm::float, is_raining
+                       precipitation_24h_mm::float, precipitation_3h_mm::float,
+                       precipitation_72h_mm::float, is_raining
                 FROM weather_observations ORDER BY observed_at DESC LIMIT 1
                 """
                 )
@@ -228,9 +232,11 @@ async def stored_rain_spans(
 
 # --------------------------------------------------------------------------- forecast
 # The flood model needs the same rain inputs for a future hour as for now: that hour's
-# rain, the 3 h and 24 h totals ending at it (past rain included), and soil moisture.
+# rain, the 3 h, 24 h and 72 h totals ending at it (past rain included), and soil moisture.
 
 FORECAST_HORIZON_HOURS = 24
+# Rain over the last 3 days from which pooled water may still stand, even with no rain now.
+LINGER_FROM_72H_MM = 5.0
 
 
 @dataclass(frozen=True)
@@ -242,10 +248,14 @@ class ForecastHour:
     precipitation_3h_mm: float
     precipitation_24h_mm: float
     soil_moisture_m3m3: float | None
+    precipitation_72h_mm: float | None = None
 
     @property
     def is_wet(self) -> bool:
-        return self.precipitation_3h_mm > 0
+        """Rain now, or enough over the last 3 days for water to still stand."""
+        return (
+            self.precipitation_3h_mm > 0 or (self.precipitation_72h_mm or 0.0) >= LINGER_FROM_72H_MM
+        )
 
 
 @dataclass(frozen=True)
@@ -278,7 +288,7 @@ def forecast_hours(
     """Rain inputs for every hour from the current one to `horizon_hours` ahead.
 
     `hourly` is Open-Meteo's hourly block (time, precipitation, optional soil moisture),
-    which must include at least a day of past hours so the 24 h totals are complete.
+    which must include three days of past hours so the 72 h totals are complete.
     Missing values count as 0 mm.
     """
     times = [datetime.fromisoformat(t).replace(tzinfo=UTC) for t in hourly["time"]]
@@ -297,6 +307,7 @@ def forecast_hours(
                 precipitation_3h_mm=round(sum(rain[max(0, i - 2) : i + 1]), 2),
                 precipitation_24h_mm=round(sum(rain[max(0, i - 23) : i + 1]), 2),
                 soil_moisture_m3m3=float(soil[i]) if soil[i] is not None else None,
+                precipitation_72h_mm=round(sum(rain[max(0, i - 71) : i + 1]), 2),
             )
         )
     return out
@@ -315,7 +326,7 @@ async def fetch_rain_forecast(
         "latitude": lat,
         "longitude": lon,
         "hourly": "precipitation,soil_moisture_0_to_1cm",
-        "past_days": 1,
+        "past_days": 3,
         "forecast_days": 2 + horizon_hours // 24,
         "timezone": "UTC",
     }
