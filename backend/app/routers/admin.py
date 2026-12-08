@@ -15,6 +15,7 @@ from app.queries import (
     UNCONFIRMED_MACHINE_REPORT,
     current_risk_sql,
     field_check_segments,
+    recheck_segments,
     report_features,
     segment_features,
     segments_needing_verification,
@@ -101,6 +102,7 @@ async def overview(session: AsyncSession = Depends(get_session)) -> AdminOvervie
         field_check_segments=await field_check_segments(
             session, bool(fresh and weather["is_raining"])
         ),
+        recheck_segments=await recheck_segments(session),
         needs_verification_segments=needs_verification,
         recent_verifications=[VerificationOut(**r) for r in verifications.mappings()],
         model=ModelInfo(**ml_predictor.get_predictor().info()),
@@ -144,6 +146,7 @@ async def retrain_model(session: AsyncSession = Depends(get_session)) -> Retrain
                 precipitation_1h_mm=weather["precipitation_mm_h"],
                 precipitation_24h_mm=weather["precipitation_24h_mm"],
                 precipitation_3h_mm=weather["precipitation_3h_mm"],
+                precipitation_72h_mm=weather["precipitation_72h_mm"],
                 soil_moisture_m3m3=weather["soil_moisture_m3m3"],
             ),
         )
@@ -209,9 +212,11 @@ async def field_verify(
 ) -> FieldVerifyOut:
     """Log an on-site check, then settle the linked reports.
 
-    Flooded: linked reports are kept active at full confidence and marked confirmed now.
-             With none (a road the AI flagged that no driver reported), a confirmed report
-             is created at the road's midpoint so drivers are warned.
+    Flooded: linked reports are kept active at full confidence and marked confirmed now,
+             as standing water seen by an operator (field_verified_at: it fades over days
+             and comes back for a re-check). With none (a road nobody reported), a confirmed
+             report is created at the road's midpoint so drivers are warned. The road
+             becomes a known flood spot (known_flood_count), flagged like a chronic basin.
     Clear:   linked reports are closed.
     Linked reports are body.report_id if given, otherwise all active reports on the segment.
     The verification is queued for the next ML retraining run (ready_for_training).
@@ -292,7 +297,11 @@ async def field_verify(
         update = f"""
             UPDATE flood_reports SET is_active = TRUE, confidence_score = 100,
                 confirmations_count = confirmations_count + 1,
-                last_confirmed_at = NOW(), confidence_updated_at = NOW()
+                last_confirmed_at = NOW(), confidence_updated_at = NOW(),
+                field_verified_at = NOW(),
+                severity_level = CASE WHEN :set_severity THEN :severity ELSE severity_level END,
+                vehicle_clearance_min = CASE WHEN :set_severity THEN :severity
+                                             ELSE vehicle_clearance_min END
             WHERE {target} RETURNING report_id
         """
     else:
@@ -303,7 +312,13 @@ async def field_verify(
     ids = list(
         (
             await session.execute(
-                text(update), {"report_id": body.report_id, "segment_id": body.segment_id}
+                text(update),
+                {
+                    "report_id": body.report_id,
+                    "segment_id": body.segment_id,
+                    "set_severity": "severity_level" in body.model_fields_set,
+                    "severity": body.severity_level,
+                },
             )
         )
         .scalars()
@@ -316,9 +331,10 @@ async def field_verify(
                     """
                     INSERT INTO flood_reports (segment_id, geom, severity_level,
                         vehicle_clearance_min, confidence_score, source_type,
-                        confirmations_count, last_confirmed_at, confidence_updated_at)
+                        confirmations_count, last_confirmed_at, confidence_updated_at,
+                        field_verified_at)
                     SELECT segment_id, ST_LineInterpolatePoint(geom, 0.5), :severity,
-                           :severity, 100, 'ai_prediction', 1, NOW(), NOW()
+                           :severity, 100, 'ai_prediction', 1, NOW(), NOW(), NOW()
                     FROM road_segments WHERE segment_id = :segment_id
                     RETURNING report_id
                     """
@@ -327,6 +343,14 @@ async def field_verify(
             )
         ).scalar_one()
         ids.append(created)
+    if body.actual_verified_state:
+        await session.execute(
+            text(
+                "UPDATE road_segments SET known_flood_count = known_flood_count + 1, "
+                "known_flood_at = NOW() WHERE segment_id = :id"
+            ),
+            {"id": body.segment_id},
+        )
     await session.commit()
     return FieldVerifyOut(
         verification=VerificationOut(**verification),

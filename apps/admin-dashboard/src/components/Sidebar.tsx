@@ -1,5 +1,5 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useState } from 'react'
-import { type FieldCheckProps, type Overview, type ReportProps, type SegmentProps, type Segments, type Verification, api } from '../lib/api'
+import { type FieldCheckProps, type Overview, type RecheckProps, type ReportProps, type SegmentProps, type Segments, type Verification, api } from '../lib/api'
 import { SEVERITY, SOURCE_LABEL, ago, clock, forecastLine, isUnconfirmedMachine, pct, untilLabel } from '../lib/format'
 
 export type Tab = 'checks' | 'queue' | 'reports' | 'history'
@@ -48,11 +48,12 @@ export default function Sidebar(p: Props) {
   const reports = (p.overview?.active_reports.features ?? []).filter((f) => !isUnconfirmedMachine(f.properties))
   const segById = new Map((p.segments?.features ?? []).map((f) => [f.properties.segment_id, f.properties]))
   const checks = p.overview?.field_check_segments.features ?? []
+  const rechecks = p.overview?.recheck_segments?.features ?? []
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-slate-900 text-slate-100">
       <div role="tablist" className="flex border-b border-slate-800">
-        <TabButton active={p.tab === 'checks'} onClick={() => p.onTab('checks')} label="Field Check" count={checks.length} />
+        <TabButton active={p.tab === 'checks'} onClick={() => p.onTab('checks')} label="Field Check" count={checks.length + rechecks.length} />
         <TabButton active={p.tab === 'queue'} onClick={() => p.onTab('queue')} label="Alerts" count={queueSegments.length + anomalies.length} />
         <TabButton active={p.tab === 'reports'} onClick={() => p.onTab('reports')} label="Active Reports" count={reports.length} />
         <TabButton active={p.tab === 'history'} onClick={() => p.onTab('history')} label="History" />
@@ -77,6 +78,24 @@ export default function Sidebar(p: Props) {
                 </button>
               </div>
             </div>
+            {rechecks.length > 0 && (
+              <>
+                <h3 className="px-1 pt-1 text-xs font-semibold uppercase tracking-wide text-cyan-300">Still flooded?</h3>
+                <p className="px-1 text-[11px] text-slate-500">
+                  Water you confirmed earlier. It stays on the drivers' map for a few days unless you mark it clear.
+                </p>
+                {rechecks.map((f) => (
+                  <RecheckCard
+                    key={f.properties.segment_id}
+                    c={f.properties}
+                    onLocate={() => p.onLocateSegment(f.properties.segment_id)}
+                    onQuick={(flooded) => p.onQuickVerify(f.properties, flooded)}
+                  />
+                ))}
+                <h3 className="px-1 pt-2 text-xs font-semibold uppercase tracking-wide text-slate-400">Likely to flood</h3>
+              </>
+            )}
+            <p className="px-1 text-[11px] text-slate-500">Seeing water somewhere else? Tap any road on the map to mark it flooded.</p>
             {checks.length === 0 && (
               <Empty text={p.overview?.is_raining ? 'No road scores high enough to check right now.' : 'No road is at risk in the forecast. Nothing to check.'} />
             )}
@@ -158,6 +177,48 @@ export default function Sidebar(p: Props) {
         {p.tab === 'history' && <History version={p.historyVersion} segById={segById} />}
       </div>
     </aside>
+  )
+}
+
+function RecheckCard({ c, onLocate, onQuick }: {
+  c: RecheckProps
+  onLocate: () => void
+  onQuick: (flooded: boolean) => Promise<void>
+}) {
+  const [saving, setSaving] = useState<boolean | null>(null)
+  const quick = async (flooded: boolean) => {
+    setSaving(flooded)
+    try {
+      await onQuick(flooded)
+    } finally {
+      setSaving(null)
+    }
+  }
+  const sev = SEVERITY[c.severity_level]
+  return (
+    <Card accent="border-cyan-400">
+      <Row title={c.road_name ?? `Segment ${c.segment_id}`} badge={<Badge cls="bg-cyan-500/20 text-cyan-200">{sev.label}</Badge>} />
+      <p className="text-xs text-slate-400">Confirmed flooded {ago(c.field_verified_at)}</p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <button
+          disabled={saving !== null}
+          onClick={() => void quick(true)}
+          className="rounded-md bg-red-600 py-2 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-50"
+        >
+          {saving === true ? 'Saving…' : 'Still flooded'}
+        </button>
+        <button
+          disabled={saving !== null}
+          onClick={() => void quick(false)}
+          className="rounded-md bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+        >
+          {saving === false ? 'Saving…' : 'Dry now'}
+        </button>
+      </div>
+      <Actions>
+        <Secondary onClick={onLocate}>Locate</Secondary>
+      </Actions>
+    </Card>
   )
 }
 

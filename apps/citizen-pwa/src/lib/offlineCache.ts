@@ -36,10 +36,13 @@ function load<T>(key: string): Cached<T> | null {
 export const saveHazards = (h: HazardResponse) => save(HAZARDS_KEY, h)
 export const loadHazards = () => load<HazardResponse>(HAZARDS_KEY)
 
-/** Keep only the chronic basins from the road network, already shaped as hazards. */
+/**
+ * Keep only the chronic basins and known flood spots (roads an operator confirmed flooded)
+ * from the road network, already shaped as hazards.
+ */
 export function toChronicBasins(segments: RoadSegments): SegmentHazard[] {
   return segments.features
-    .filter((f) => f.properties.basin_risk_score > CHRONIC_BASIN_ABOVE)
+    .filter((f) => f.properties.basin_risk_score > CHRONIC_BASIN_ABOVE || (f.properties.known_flood_count ?? 0) > 0)
     .map((f) => ({
       type: 'Feature',
       geometry: f.geometry,
@@ -49,7 +52,8 @@ export function toChronicBasins(segments: RoadSegments): SegmentHazard[] {
         road_name: f.properties.road_name,
         basin_risk_score: f.properties.basin_risk_score,
         ai_flood_probability: f.properties.ai_flood_probability,
-        risk_reason: 'basin',
+        risk_reason: f.properties.basin_risk_score > CHRONIC_BASIN_ABOVE ? 'basin' : 'known_flood',
+        known_flood_count: f.properties.known_flood_count ?? 0,
       },
     }))
 }

@@ -11,7 +11,8 @@
    keeps its worst one (forecast_flood_probability, forecast_peak_at), so roads at risk are
    listed for a field check before the rain arrives.
 2c. auto_retrain (hourly): once the rain is over (not raining, none forecast for 3 hours)
-   and at least AUTO_RETRAIN_MIN_SAMPLES new field checks are queued, retrain the model,
+   and at least AUTO_RETRAIN_MIN_SAMPLES new field checks are queued (or the stored model
+   predates a feature change), retrain the model,
    store it, and rescore the forecast. At most once per AUTO_RETRAIN_MIN_HOURS_BETWEEN.
 3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
    raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
@@ -19,6 +20,9 @@
    sleeps and stops polling, so after a gap the missing hours come from Open-Meteo's hourly
    history. Time whose weather is still unknown decays at the slow rain rate: a missing
    reading must never retire a flood report faster than rain would.
+   Water an operator confirmed on site (field_verified_at) is standing water that can last
+   for days, so it decays at lambda = 0.01 in rain and 0.02 dry: a confirmed report lasts
+   about 4 days without a new check, and returns to the operator's re-check list after 12 h.
 """
 
 import logging
@@ -48,6 +52,9 @@ ANOMALY_CONFIDENCE = 55.0
 # Time decay
 DECAY_LAMBDA_RAINING = 0.05
 DECAY_LAMBDA_DRY = 0.35
+# Operator-confirmed standing water fades over days, not hours.
+DECAY_LAMBDA_STANDING_RAINING = 0.01
+DECAY_LAMBDA_STANDING_DRY = 0.02
 DEACTIVATE_BELOW = 15.0
 
 
@@ -71,13 +78,15 @@ def is_traffic_anomaly(
     )
 
 
-def decay_lambda(is_raining: bool) -> float:
+def decay_lambda(is_raining: bool, standing: bool = False) -> float:
+    if standing:
+        return DECAY_LAMBDA_STANDING_RAINING if is_raining else DECAY_LAMBDA_STANDING_DRY
     return DECAY_LAMBDA_RAINING if is_raining else DECAY_LAMBDA_DRY
 
 
-def decayed_confidence(c0: float, hours: float, is_raining: bool) -> float:
+def decayed_confidence(c0: float, hours: float, is_raining: bool, standing: bool = False) -> float:
     """C(t) = C0 * e^(-lambda * t), t in hours."""
-    return c0 * math.exp(-decay_lambda(is_raining) * max(0.0, hours))
+    return c0 * math.exp(-decay_lambda(is_raining, standing) * max(0.0, hours))
 
 
 def weather_segments(
@@ -110,11 +119,12 @@ def decay_exponent(
     now: datetime,
     spans: Iterable[weather.RainSpan],
     unknown_raining: bool = True,
+    standing: bool = False,
 ) -> float:
     """Integral of lambda over [since, now], in hours: each span at its own rate, and time
     no span covers at the rate for `unknown_raining` (rain by default)."""
     return sum(
-        decay_lambda(unknown_raining if state is None else state) * hours
+        decay_lambda(unknown_raining if state is None else state, standing) * hours
         for hours, state in weather_segments(since, now, spans)
     )
 
@@ -218,17 +228,23 @@ async def run_auto_retrain(session: AsyncSession, now: datetime | None = None) -
     now = now or datetime.now(UTC)
     if ml_predictor.retrain_in_progress():
         return False
+    ready = await ready_training_samples(session)
+    if ml_predictor.stored_model_outdated:
+        ready = max(ready, s.auto_retrain_min_samples)  # relearn after a feature change
     if not should_auto_retrain(
-        ready_samples=await ready_training_samples(session),
+        ready_samples=ready,
         raining=await weather.is_raining_now(session),
         rain_expected_soon=await rain_expected_soon(session, now),
-        hours_since_trained=_hours_since_trained(now),
+        hours_since_trained=None
+        if ml_predictor.stored_model_outdated
+        else _hours_since_trained(now),
         min_samples=s.auto_retrain_min_samples,
         min_hours_between=s.auto_retrain_min_hours_between,
     ):
         return False
     info, _ = await ml_predictor.retrain()
     await ml_predictor.save_model_to_db(session)
+    ml_predictor.stored_model_outdated = False
     log.info(
         "Auto-retrained the flood model on %s samples (F1 %s)",
         info.get("training_samples_count"),
@@ -242,6 +258,7 @@ def rain_inputs(obs: weather.WeatherObservation) -> ml_predictor.RainInputs:
         precipitation_1h_mm=obs.precipitation_mm_h,
         precipitation_24h_mm=obs.precipitation_24h_mm,
         precipitation_3h_mm=obs.precipitation_3h_mm,
+        precipitation_72h_mm=obs.precipitation_72h_mm,
         soil_moisture_m3m3=obs.soil_moisture_m3m3,
     )
 
@@ -323,7 +340,8 @@ async def run_confidence_decay(
                 text(
                     """
                 SELECT report_id, confidence_score::float AS c,
-                       COALESCE(confidence_updated_at, last_confirmed_at) AS since
+                       COALESCE(confidence_updated_at, last_confirmed_at) AS since,
+                       field_verified_at IS NOT NULL AS standing
                 FROM flood_reports WHERE is_active
                 """
                 )
@@ -334,7 +352,7 @@ async def run_confidence_decay(
     )
     updates = []
     for r in rows:
-        exponent = decay_exponent(r["since"], now, spans or [], unknown_raining)
+        exponent = decay_exponent(r["since"], now, spans or [], unknown_raining, r["standing"])
         c = round(r["c"] * math.exp(-exponent), 2)
         updates.append({"id": r["report_id"], "c": c, "active": c >= DEACTIVATE_BELOW, "now": now})
     if updates:

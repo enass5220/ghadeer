@@ -149,4 +149,16 @@ INSERT INTO ai_field_verifications (
         NOW() - interval '21 days', 'ops.desk.alpha')
 ON CONFLICT (verification_id) DO NOTHING;
 
+-- Roads confirmed flooded above are known flood spots (migration 008 does the same for
+-- checks that existed when it ran).
+UPDATE road_segments s
+SET known_flood_count = v.n, known_flood_at = v.last_at
+FROM (
+    SELECT segment_id, COUNT(*) AS n, MAX(verified_at) AS last_at
+    FROM ai_field_verifications
+    WHERE actual_verified_state AND segment_id IS NOT NULL
+    GROUP BY segment_id
+) v
+WHERE s.segment_id = v.segment_id AND s.known_flood_count < v.n;
+
 COMMIT;

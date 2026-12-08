@@ -29,8 +29,11 @@ async def test_hazards_raining_adds_risky_segments(client, db_session):
     fc = (await client.get("/api/hazards/active")).json()
     assert fc["is_raining"] is True
     segs = [f for f in fc["features"] if f["properties"]["hazard_type"] == "segment_risk"]
-    # Seed: segment 1 (basin 94.5, AI 0.81) and 6 (basin 81). Segment 2 (68, 0.42) is below.
-    assert {f["properties"]["segment_id"] for f in segs} == {1, 6}
+    # Seed: segment 1 (basin 94.5, AI 0.81) and 6 (basin 81). Segment 2 (basin 68, AI 0.42)
+    # is below both cut-offs, but an operator confirmed it flooded: a known flood spot.
+    assert {f["properties"]["segment_id"] for f in segs} == {1, 2, 6}
+    by_id = {f["properties"]["segment_id"]: f["properties"] for f in segs}
+    assert by_id[2]["risk_reason"] == "known_flood" and by_id[2]["known_flood_count"] == 1
     assert all(f["geometry"]["type"] == "LineString" for f in segs)
 
 
@@ -49,7 +52,7 @@ async def test_hazards_vehicle_tier_filter(client, db_session):
     assert len(reports(truck)) < len(reports(sedan)) < len(reports(everything))
     assert all(f["properties"]["severity_level"] == 3 for f in reports(truck))
     # Segment hazards are shown to every tier.
-    assert len(truck) - len(reports(truck)) == 2
+    assert len(truck) - len(reports(truck)) == 3
 
 
 # ---------------------------------------------------------------- reports

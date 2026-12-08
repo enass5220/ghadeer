@@ -224,7 +224,12 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
     p1 = np.minimum(p1, p24)
     # The 3h burst sits between the two. Its own generator leaves the other draws unchanged.
     p3 = p1 + (p24 - p1) * np.random.default_rng(seed + 1).beta(1.5, 4, n)
-    soil = np.clip(0.08 + 0.004 * p24 + rng.normal(0, 0.06, n), 0.03, 0.55)
+    # Rain 1 to 3 days earlier, from its own generator so the draws above are unchanged.
+    # Two in five samples follow a storm; for dry samples that is standing water time.
+    rng72 = np.random.default_rng(seed + 2)
+    earlier = np.where(rng72.uniform(0, 1, n) < 0.4, rng72.gamma(1.2, 25, n), 0.0)
+    p72 = p24 + earlier
+    soil = np.clip(0.08 + 0.004 * p24 + 0.0015 * earlier + rng.normal(0, 0.06, n), 0.03, 0.55)
     slope_pct = relief / length * 100
 
     logit = (
@@ -233,6 +238,8 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
         + 0.10 * p1
         + 0.02 * (p3 - p1)
         + 0.022 * p24
+        # standing water: earlier rain still pooled, mostly in basins and low ground
+        + 0.02 * earlier * (0.25 + basin / 100 + np.clip(12 - min_elev, 0, 10) / 20)
         + 6.0 * soil
         - 0.07 * (min_elev - 12)
         + 0.25 * slope_pct
@@ -247,6 +254,7 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
             "precipitation_1h_mm": p1,
             "precipitation_3h_mm": p3,
             "precipitation_24h_mm": p24,
+            "precipitation_72h_mm": p72,
             "soil_moisture_m3m3": soil,
             "actual_verified_state": rng.uniform(0, 1, n) < prob,
             "source": "synthetic",

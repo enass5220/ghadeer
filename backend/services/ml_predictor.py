@@ -45,6 +45,7 @@ class RainInputs:
     precipitation_24h_mm: float | None
     soil_moisture_m3m3: float | None
     precipitation_3h_mm: float | None = None
+    precipitation_72h_mm: float | None = None
 
 
 class FloodPredictor:
@@ -149,6 +150,7 @@ RAIN_FEATURES = (
     "precipitation_1h_mm",
     "precipitation_3h_mm",
     "precipitation_24h_mm",
+    "precipitation_72h_mm",
     "soil_moisture_m3m3",
     "rain_intensity_ratio",
 )
@@ -159,6 +161,7 @@ def _rain_row(rain: RainInputs) -> dict[str, Any]:
         "precipitation_1h_mm": rain.precipitation_1h_mm,
         "precipitation_24h_mm": rain.precipitation_24h_mm,
         "precipitation_3h_mm": rain.precipitation_3h_mm,
+        "precipitation_72h_mm": rain.precipitation_72h_mm,
         "soil_moisture_m3m3": rain.soil_moisture_m3m3,
     }
 
@@ -188,6 +191,7 @@ async def score_segments(session: AsyncSession, rain: RainInputs) -> int:
             "precipitation_1h_mm": rain.precipitation_1h_mm,
             "precipitation_24h_mm": rain.precipitation_24h_mm,
             "precipitation_3h_mm": rain.precipitation_3h_mm,
+            "precipitation_72h_mm": rain.precipitation_72h_mm,
             "soil_moisture_m3m3": rain.soil_moisture_m3m3,
         }
         for s in segments
@@ -227,6 +231,7 @@ async def score_forecast(session: AsyncSession, forecast: RainForecast) -> int:
             precipitation_1h_mm=h.precipitation_1h_mm,
             precipitation_24h_mm=h.precipitation_24h_mm,
             precipitation_3h_mm=h.precipitation_3h_mm,
+            precipitation_72h_mm=h.precipitation_72h_mm,
             soil_moisture_m3m3=h.soil_moisture_m3m3,
         )
         for h in wet
@@ -256,6 +261,9 @@ async def score_forecast(session: AsyncSession, forecast: RainForecast) -> int:
 # model is also stored in the ml_models table and restored at startup.
 
 KEEP_MODELS = 5
+# Set when the newest stored model predates a feature change: retrain without waiting for
+# new field checks, so the real labels are learned again with the new features.
+stored_model_outdated = False
 
 
 async def save_model_to_db(session: AsyncSession) -> int:
@@ -296,8 +304,11 @@ async def restore_model_from_db(session: AsyncSession) -> bool:
     from floodml.features import FEATURE_COLUMNS
 
     if row.meta.get("feature_columns") != FEATURE_COLUMNS:
-        # Trained before a feature change (e.g. the 3h rain total): keep the baked model.
-        log.warning("Stored model uses another feature set; retrain to replace it")
+        # Trained before a feature change (e.g. the 72h rain total): keep the baked model,
+        # and let the scheduler retrain on the real labels at the next dry moment.
+        global stored_model_outdated
+        stored_model_outdated = True
+        log.warning("Stored model uses another feature set; it will be retrained")
         return False
     predictor = get_predictor()
     stored_at = str(row.meta.get("trained_at") or "")
