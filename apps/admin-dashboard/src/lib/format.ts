@@ -1,4 +1,4 @@
-import type { SourceType } from './api'
+import type { ModelInfo, SourceType } from './api'
 
 export const SEVERITY = {
   1: { label: 'Shallow', color: '#eab308' },
@@ -19,6 +19,27 @@ export function ago(iso: string | null | undefined): string {
   if (m < 60) return `${m} min ago`
   if (m < 48 * 60) return `${Math.round(m / 60)} h ago`
   return `${Math.round(m / 1440)} d ago`
+}
+
+/** What the model learned from, e.g. "18 citizen reports · 72 dry roads · 0 field checks". */
+export function trainingMix(m: ModelInfo): string {
+  const reports = m.crowd_report_samples_count ?? 0
+  const dry = m.hard_negative_samples_count ?? 0
+  const checks = Math.max(0, (m.real_samples_count ?? 0) - reports - dry)
+  return `${reports} citizen reports · ${dry} dry roads · ${checks} field checks`
+}
+
+/** The toast shown after a retrain. */
+export function retrainSummary(m: ModelInfo, rescored: number): string {
+  const f1 = m.f1_score !== null ? m.f1_score.toFixed(2) : 'n/a'
+  const profiles = m.terrain_prototype_count
+    ? ` Learned ${m.terrain_prototype_count} flooded road profiles: look-alike roads are flagged in rain.`
+    : ' No real floods to learn road profiles from yet.'
+  return (
+    `Model retrained on ${m.training_samples_count ?? '?'} samples (${trainingMix(m)}). F1 ${f1}.` +
+    profiles +
+    (rescored ? ` ${rescored} roads rescored.` : '')
+  )
 }
 
 export const pct = (p: number) => `${Math.round(p * 100)}%`

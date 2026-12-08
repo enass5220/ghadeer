@@ -6,7 +6,7 @@ import StatsBar from './components/StatsBar'
 import VerifyModal from './components/VerifyModal'
 import { useCommandData } from './hooks/useCommandData'
 import { type ReportProps, UnauthorizedError, adminKey, api } from './lib/api'
-import { pct } from './lib/format'
+import { pct, retrainSummary } from './lib/format'
 
 export default function App() {
   const [unlocked, setUnlocked] = useState(() => adminKey.get() !== '')
@@ -36,9 +36,11 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
   const [retraining, setRetraining] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null)
 
-  const notify = (text: string, tone: 'ok' | 'error' = 'ok') => {
-    setToast({ text, tone })
-    setTimeout(() => setToast(null), 6000)
+  // sticky: stays until closed (for results worth reading, like a retrain summary).
+  const notify = (text: string, tone: 'ok' | 'error' = 'ok', sticky = false) => {
+    const t = { text, tone }
+    setToast(t)
+    if (!sticky) setTimeout(() => setToast((cur) => (cur === t ? null : cur)), 6000)
   }
 
   const handleError = (e: unknown) => {
@@ -82,14 +84,11 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
     setRetraining(true)
     try {
       const r = await api.retrain()
-      const f1 = r.model.f1_score !== null ? r.model.f1_score.toFixed(2) : 'n/a'
-      notify(
-        `Model retrained on ${r.model.training_samples_count} samples (${r.model.real_samples_count} verified). F1 ${f1}.` +
-          (r.segments_rescored ? ` ${r.segments_rescored} roads rescored.` : ''),
-      )
+      notify(retrainSummary(r.model, r.segments_rescored), 'ok', true)
       await refresh()
     } catch (e) {
-      handleError(e)
+      if (e instanceof UnauthorizedError) onUnauthorized()
+      else notify(`Retraining failed: ${(e as Error).message}`, 'error', true)
     } finally {
       setRetraining(false)
     }
@@ -178,7 +177,12 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
             toast.tone === 'ok' ? 'bg-emerald-700 text-white' : 'bg-red-700 text-white'
           }`}
         >
-          {toast.text}
+          <div className="flex items-start gap-3">
+            <span className="whitespace-pre-line">{toast.text}</span>
+            <button onClick={() => setToast(null)} className="-mr-1 shrink-0 text-white/70 hover:text-white" aria-label="Close">
+              ✕
+            </button>
+          </div>
         </div>
       )}
     </div>
