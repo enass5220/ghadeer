@@ -224,3 +224,146 @@ async def stored_rain_spans(
         if end > observed_at:
             spans.append(RainSpan(observed_at, end, bool(raining)))
     return spans
+
+
+# --------------------------------------------------------------------------- forecast
+# The flood model needs the same rain inputs for a future hour as for now: that hour's
+# rain, the 3 h and 24 h totals ending at it (past rain included), and soil moisture.
+
+FORECAST_HORIZON_HOURS = 24
+
+
+@dataclass(frozen=True)
+class ForecastHour:
+    """Expected rain for the hour ending at `at` (Open-Meteo stamps hourly sums at the end)."""
+
+    at: datetime
+    precipitation_1h_mm: float
+    precipitation_3h_mm: float
+    precipitation_24h_mm: float
+    soil_moisture_m3m3: float | None
+
+    @property
+    def is_wet(self) -> bool:
+        return self.precipitation_3h_mm > 0
+
+
+@dataclass(frozen=True)
+class RainForecast:
+    fetched_at: datetime
+    hours: list[ForecastHour]
+    horizon_hours: int = FORECAST_HORIZON_HOURS
+
+    @property
+    def wet_hours(self) -> list[ForecastHour]:
+        return [h for h in self.hours if h.is_wet]
+
+    @property
+    def total_mm(self) -> float:
+        return round(sum(h.precipitation_1h_mm for h in self.hours), 2)
+
+    @property
+    def peak(self) -> ForecastHour | None:
+        wet = [h for h in self.hours if h.precipitation_1h_mm > 0]
+        return max(wet, key=lambda h: h.precipitation_1h_mm) if wet else None
+
+    @property
+    def first_rain_at(self) -> datetime | None:
+        return next((h.at for h in self.hours if h.precipitation_1h_mm > 0), None)
+
+
+def forecast_hours(
+    hourly: dict, now: datetime, horizon_hours: int = FORECAST_HORIZON_HOURS
+) -> list[ForecastHour]:
+    """Rain inputs for every hour from the current one to `horizon_hours` ahead.
+
+    `hourly` is Open-Meteo's hourly block (time, precipitation, optional soil moisture),
+    which must include at least a day of past hours so the 24 h totals are complete.
+    Missing values count as 0 mm.
+    """
+    times = [datetime.fromisoformat(t).replace(tzinfo=UTC) for t in hourly["time"]]
+    rain = [float(v or 0.0) for v in hourly["precipitation"]]
+    soil = hourly.get("soil_moisture_0_to_1cm") or [None] * len(times)
+    current = now.replace(minute=0, second=0, microsecond=0, tzinfo=now.tzinfo or UTC)
+    end = current + timedelta(hours=horizon_hours)
+    out = []
+    for i, at in enumerate(times):
+        if at < current or at > end:
+            continue
+        out.append(
+            ForecastHour(
+                at=at,
+                precipitation_1h_mm=round(rain[i], 2),
+                precipitation_3h_mm=round(sum(rain[max(0, i - 2) : i + 1]), 2),
+                precipitation_24h_mm=round(sum(rain[max(0, i - 23) : i + 1]), 2),
+                soil_moisture_m3m3=float(soil[i]) if soil[i] is not None else None,
+            )
+        )
+    return out
+
+
+async def fetch_rain_forecast(
+    lat: float,
+    lon: float,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    horizon_hours: int = FORECAST_HORIZON_HOURS,
+) -> RainForecast:
+    """Hourly rain and soil moisture forecast for the next `horizon_hours` (keyless)."""
+    now = now or datetime.now(UTC)
+    params = {
+        "latitude": lat,
+        "longitude": lon,
+        "hourly": "precipitation,soil_moisture_0_to_1cm",
+        "past_days": 1,
+        "forecast_days": 2 + horizon_hours // 24,
+        "timezone": "UTC",
+    }
+    async with httpx.AsyncClient(timeout=15, transport=transport) as client:
+        resp = await client.get(get_settings().open_meteo_forecast_url, params=params)
+        resp.raise_for_status()
+    return RainForecast(
+        now, forecast_hours(resp.json()["hourly"], now, horizon_hours), horizon_hours
+    )
+
+
+async def store_forecast(session: AsyncSession, fc: RainForecast, segments_scored: int) -> None:
+    peak = fc.peak
+    await session.execute(
+        text(
+            """
+            INSERT INTO rain_forecasts (fetched_at, horizon_hours, total_mm, peak_1h_mm,
+                peak_rain_at, first_rain_at, wet_hours, segments_scored)
+            VALUES (:fetched_at, :horizon, :total, :peak_mm, :peak_at, :first_at, :wet, :scored)
+            """
+        ),
+        {
+            "fetched_at": fc.fetched_at,
+            "horizon": fc.horizon_hours,
+            "total": fc.total_mm,
+            "peak_mm": peak.precipitation_1h_mm if peak else 0.0,
+            "peak_at": peak.at if peak else None,
+            "first_at": fc.first_rain_at,
+            "wet": len(fc.wet_hours),
+            "scored": segments_scored,
+        },
+    )
+
+
+async def latest_forecast(session: AsyncSession) -> dict | None:
+    row = (
+        (
+            await session.execute(
+                text(
+                    """
+                SELECT fetched_at, horizon_hours, total_mm::float, peak_1h_mm::float,
+                       peak_rain_at, first_rain_at, wet_hours, segments_scored
+                FROM rain_forecasts ORDER BY fetched_at DESC LIMIT 1
+                """
+                )
+            )
+        )
+        .mappings()
+        .one_or_none()
+    )
+    return dict(row) if row else None

@@ -6,6 +6,13 @@
 2. detect_traffic_anomalies (every 5 min, only while raining): a segment whose average
    speed over the last 10 minutes is at most 15% of its baseline, from at least 3 pings,
    and with no active report, gets an automatic 'traffic_anomaly' report.
+2b. forecast_flood_risk (hourly, and at startup): Open-Meteo's hourly rain forecast for
+   the next 24 hours. The flood model scores every segment on each wet forecast hour and
+   keeps its worst one (forecast_flood_probability, forecast_peak_at), so roads at risk are
+   listed for a field check before the rain arrives.
+2c. auto_retrain (hourly): once the rain is over (not raining, none forecast for 3 hours)
+   and at least AUTO_RETRAIN_MIN_SAMPLES new field checks are queued, retrain the model,
+   store it, and rescore the forecast. At most once per AUTO_RETRAIN_MIN_HOURS_BETWEEN.
 3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
    raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
    time decays at the rate of the weather during it, not the weather now. A free host
@@ -116,6 +123,27 @@ def unknown_hours(since: datetime, now: datetime, spans: Iterable[weather.RainSp
     return sum(h for h, state in weather_segments(since, now, spans) if state is None)
 
 
+def should_auto_retrain(
+    ready_samples: int,
+    raining: bool,
+    rain_expected_soon: bool,
+    hours_since_trained: float | None,
+    min_samples: int,
+    min_hours_between: float,
+) -> bool:
+    """Retrain after a storm: enough new labels, no rain now or soon, not retrained lately."""
+    return (
+        ready_samples >= min_samples
+        and not raining
+        and not rain_expected_soon
+        and (hours_since_trained is None or hours_since_trained >= min_hours_between)
+    )
+
+
+# Rain expected within this many hours postpones an automatic retrain.
+RETRAIN_DRY_AHEAD_HOURS = 3
+
+
 # --------------------------------------------------------------------------- jobs (core)
 
 
@@ -130,6 +158,83 @@ async def run_weather_poll(
         scored = await ml_predictor.score_segments(session, rain_inputs(obs))
         log.info("Scored %d segments with the flood model", scored)
     return obs
+
+
+async def run_forecast(
+    session: AsyncSession,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> weather.RainForecast:
+    """Fetch the 24 h rain forecast, score every segment on it, and record the run."""
+    s = get_settings()
+    fc = await weather.fetch_rain_forecast(s.city_center_lat, s.city_center_lon, now, transport)
+    scored = await ml_predictor.score_forecast(session, fc)
+    await weather.store_forecast(session, fc, scored)
+    peak = fc.peak
+    log.info(
+        "Forecast: %.1f mm over %d h (peak %.1f mm/h at %s); scored %d segments",
+        fc.total_mm,
+        fc.horizon_hours,
+        peak.precipitation_1h_mm if peak else 0.0,
+        peak.at.isoformat() if peak else "-",
+        scored,
+    )
+    return fc
+
+
+async def ready_training_samples(session: AsyncSession) -> int:
+    return (
+        await session.execute(
+            text(
+                "SELECT COUNT(*) FROM ai_field_verifications "
+                "WHERE ready_for_training AND trained_at IS NULL"
+            )
+        )
+    ).scalar_one()
+
+
+async def rain_expected_soon(session: AsyncSession, now: datetime) -> bool:
+    fc = await weather.latest_forecast(session)
+    first = fc and fc["first_rain_at"]
+    return bool(first and (first - now).total_seconds() < RETRAIN_DRY_AHEAD_HOURS * 3600)
+
+
+def _hours_since_trained(now: datetime) -> float | None:
+    trained_at = ml_predictor.get_predictor().meta.get("trained_at")
+    if not trained_at:
+        return None
+    try:
+        t = datetime.fromisoformat(str(trained_at))
+    except ValueError:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=UTC)
+    return (now - t).total_seconds() / 3600
+
+
+async def run_auto_retrain(session: AsyncSession, now: datetime | None = None) -> bool:
+    """Retrain if a storm is over and enough field checks are queued. True if retrained."""
+    s = get_settings()
+    now = now or datetime.now(UTC)
+    if ml_predictor.retrain_in_progress():
+        return False
+    if not should_auto_retrain(
+        ready_samples=await ready_training_samples(session),
+        raining=await weather.is_raining_now(session),
+        rain_expected_soon=await rain_expected_soon(session, now),
+        hours_since_trained=_hours_since_trained(now),
+        min_samples=s.auto_retrain_min_samples,
+        min_hours_between=s.auto_retrain_min_hours_between,
+    ):
+        return False
+    info, _ = await ml_predictor.retrain()
+    await ml_predictor.save_model_to_db(session)
+    log.info(
+        "Auto-retrained the flood model on %s samples (F1 %s)",
+        info.get("training_samples_count"),
+        info.get("f1_score"),
+    )
+    return True
 
 
 def rain_inputs(obs: weather.WeatherObservation) -> ml_predictor.RainInputs:
@@ -330,6 +435,27 @@ async def decay_job() -> None:
     log.info("Confidence decay over %d weather spans: %s", len(spans), result)
 
 
+async def forecast_job() -> None:
+    try:
+        async with SessionLocal() as session:
+            await run_forecast(session)
+            await session.commit()
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        log.warning("Forecast scoring failed: %s", exc)
+
+
+async def auto_retrain_job() -> None:
+    try:
+        async with SessionLocal() as session:
+            retrained = await run_auto_retrain(session)
+            await session.commit()
+    except ml_predictor.RetrainError as exc:
+        log.warning("Automatic retraining failed: %s", exc)
+        return
+    if retrained:
+        await forecast_job()  # rescore the forecast with the new model
+
+
 def build_scheduler() -> AsyncIOScheduler:
     s = get_settings()
     scheduler = AsyncIOScheduler(timezone="UTC")
@@ -344,4 +470,14 @@ def build_scheduler() -> AsyncIOScheduler:
         traffic_anomaly_job, "interval", minutes=s.anomaly_check_minutes, id="traffic_anomaly"
     )
     scheduler.add_job(decay_job, "interval", minutes=s.decay_minutes, id="confidence_decay")
+    scheduler.add_job(
+        forecast_job,
+        "interval",
+        minutes=s.forecast_poll_minutes,
+        id="forecast_flood_risk",
+        # a free host sleeps between visits: score the forecast as soon as it wakes
+        next_run_time=datetime.now(UTC),
+    )
+    if s.auto_retrain_enabled:
+        scheduler.add_job(auto_retrain_job, "interval", minutes=60, id="auto_retrain")
     return scheduler

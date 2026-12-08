@@ -95,6 +95,16 @@ describe('geofence warnings', () => {
     expect(warningText(w!)).toContain('Coastal Highway underpass')
   })
 
+  it('words AI forecast segments as possible flooding', () => {
+    const forecast: SegmentHazard = {
+      ...basin,
+      properties: { ...basin.properties, segment_id: 10, risk_reason: 'forecast', forecast_flood_probability: 0.8 },
+    }
+    const w = nextWarning([forecast], ME, 0, 1, new Set())
+    expect(w?.id).toBe('segment-10')
+    expect(warningText(w!)).toBe('Caution: possible flooding forecast on Coastal Highway underpass 350 meters ahead.')
+  })
+
   it('rounds spoken distances to 50 m', () => {
     expect(spokenDistance(12)).toBe(50)
     expect(spokenDistance(376)).toBe(400)

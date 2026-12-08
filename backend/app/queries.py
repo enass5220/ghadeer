@@ -11,6 +11,13 @@ from app.schemas import FeatureCollection
 # Segment-level hazards shown while it rains
 BASIN_RISK_HAZARD_ABOVE = 75.0
 AI_PROBABILITY_HAZARD_FROM = 0.70
+# Forecast risk: drivers see a road as "possible flooding" from this forecast probability,
+# from now until FORECAST_GRACE_HOURS after its worst forecast hour.
+FORECAST_HAZARD_FROM = 0.70
+FORECAST_GRACE_HOURS = 2
+# The operator's field-check list: roads from this risk (now or forecast), worst first.
+FIELD_CHECK_FROM = 0.15
+FIELD_CHECK_LIMIT = 30
 # A high-probability segment leaves the "needs verification" queue for this long after a
 # field check.
 VERIFY_COOLDOWN_HOURS = 6
@@ -42,7 +49,10 @@ async def report_features(
 
 
 async def segment_features(
-    session: AsyncSession, where: str, params: dict[str, Any] | None = None
+    session: AsyncSession,
+    where: str,
+    params: dict[str, Any] | None = None,
+    order: str = "ai_flood_probability DESC, basin_risk_score DESC",
 ) -> FeatureCollection:
     rows = await session.execute(
         text(
@@ -50,26 +60,93 @@ async def segment_features(
             SELECT ST_AsGeoJSON(geom)::json AS geometry, 'segment_risk' AS hazard_type,
                    segment_id, road_name, basin_risk_score::float,
                    ai_flood_probability::float, min_elevation::float, max_elevation::float,
-                   CASE WHEN basin_risk_score > :basin_cut THEN 'basin' ELSE 'ai' END
-                       AS risk_reason,
+                   forecast_flood_probability::float, forecast_peak_at,
+                   CASE WHEN basin_risk_score > :basin_cut THEN 'basin'
+                        WHEN ai_flood_probability >= :ai_cut THEN 'ai'
+                        ELSE 'forecast' END AS risk_reason,
                    (SELECT MAX(v.verified_at) FROM ai_field_verifications v
                     WHERE v.segment_id = road_segments.segment_id) AS last_verified_at
             FROM road_segments
             WHERE {where}
-            ORDER BY ai_flood_probability DESC, basin_risk_score DESC
+            ORDER BY {order}
             """
         ),
-        {"basin_cut": BASIN_RISK_HAZARD_ABOVE, **(params or {})},
+        {
+            "basin_cut": BASIN_RISK_HAZARD_ABOVE,
+            "ai_cut": AI_PROBABILITY_HAZARD_FROM,
+            **(params or {}),
+        },
     )
     return rows_to_feature_collection(rows.mappings())
 
 
-async def risky_segment_features(session: AsyncSession) -> FeatureCollection:
-    return await segment_features(
-        session,
-        "basin_risk_score > :basin_cut OR ai_flood_probability >= :ai_cut",
-        {"ai_cut": AI_PROBABILITY_HAZARD_FROM},
+# A forecast score still applies: its worst hour is ahead, or only just passed.
+FORECAST_VALID = "forecast_peak_at > NOW() - make_interval(hours => :fc_grace)"
+FORECAST_PARAMS = {"fc_grace": FORECAST_GRACE_HOURS}
+
+
+def current_risk_sql(raining: bool) -> str:
+    """A road's risk now: its valid forecast score, and its live score while it rains."""
+    forecast = f"CASE WHEN {FORECAST_VALID} THEN forecast_flood_probability ELSE 0 END"
+    return f"GREATEST({forecast}, ai_flood_probability)" if raining else forecast
+
+
+async def risky_segment_features(session: AsyncSession, raining: bool) -> FeatureCollection:
+    """Segment hazards for drivers.
+
+    While it rains: chronic basins and roads the model scores >= 0.70 now. At any time:
+    roads the forecast scores >= 0.70 ("possible flooding"), until shortly after their
+    worst forecast hour.
+    """
+    forecast = f"(forecast_flood_probability >= :fc_cut AND {FORECAST_VALID})"
+    where = (
+        f"basin_risk_score > :basin_cut OR ai_flood_probability >= :ai_cut OR {forecast}"
+        if raining
+        else forecast
     )
+    return await segment_features(
+        session, where, {"fc_cut": FORECAST_HAZARD_FROM, **FORECAST_PARAMS}
+    )
+
+
+async def field_check_segments(session: AsyncSession, raining: bool) -> FeatureCollection:
+    """The operator's field-check list: roads most likely to flood now or in the next 24 h.
+
+    Ranked by risk (forecast, and the live score while it rains), from FIELD_CHECK_FROM,
+    leaving out roads checked in the last VERIFY_COOLDOWN_HOURS.
+    """
+    risk = current_risk_sql(raining)
+    rows = await session.execute(
+        text(
+            f"""
+            SELECT ST_AsGeoJSON(geom)::json AS geometry, segment_id, road_name,
+                   basin_risk_score::float, ai_flood_probability::float,
+                   min_elevation::float, max_elevation::float,
+                   forecast_flood_probability::float, forecast_peak_at,
+                   ({risk})::float AS risk,
+                   last.verified_at AS last_verified_at,
+                   last.actual_verified_state AS last_verified_flooded
+            FROM road_segments
+            LEFT JOIN LATERAL (
+                SELECT v.verified_at, v.actual_verified_state FROM ai_field_verifications v
+                WHERE v.segment_id = road_segments.segment_id
+                ORDER BY v.verified_at DESC LIMIT 1
+            ) last ON TRUE
+            WHERE ({risk}) >= :from
+              AND (last.verified_at IS NULL
+                   OR last.verified_at <= NOW() - make_interval(hours => :cooldown))
+            ORDER BY risk DESC, basin_risk_score DESC
+            LIMIT :limit
+            """
+        ),
+        {
+            "from": FIELD_CHECK_FROM,
+            "cooldown": VERIFY_COOLDOWN_HOURS,
+            "limit": FIELD_CHECK_LIMIT,
+            **FORECAST_PARAMS,
+        },
+    )
+    return rows_to_feature_collection(rows.mappings())
 
 
 async def segments_needing_verification(session: AsyncSession) -> FeatureCollection:

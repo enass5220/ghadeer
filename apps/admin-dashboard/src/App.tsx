@@ -5,8 +5,8 @@ import Sidebar, { type Tab, type VerifyTarget } from './components/Sidebar'
 import StatsBar from './components/StatsBar'
 import VerifyModal from './components/VerifyModal'
 import { useCommandData } from './hooks/useCommandData'
-import { type ReportProps, UnauthorizedError, adminKey, api } from './lib/api'
-import { pct, retrainSummary } from './lib/format'
+import { type ReportProps, type SegmentProps, UnauthorizedError, adminKey, api } from './lib/api'
+import { forecastLine, pct, retrainSummary, validForecast } from './lib/format'
 
 export default function App() {
   const [unlocked, setUnlocked] = useState(() => adminKey.get() !== '')
@@ -26,14 +26,15 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
   const onUnauthorized = useCallback(() => onLock('Your access key is no longer accepted.'), [onLock])
   const { overview, segments, error, refresh } = useCommandData(onUnauthorized)
 
-  const [layers, setLayers] = useState<Layers>({ reports: true, anomalies: true, ai: true, basins: true })
-  const [tab, setTab] = useState<Tab>('queue')
+  const [layers, setLayers] = useState<Layers>({ reports: true, anomalies: true, forecast: true, ai: false, basins: true })
+  const [tab, setTab] = useState<Tab>('checks')
   const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null)
   const [selectedSegmentId, setSelectedSegmentId] = useState<{ id: number; reportId?: string } | null>(null)
   const [highlightReportId, setHighlightReportId] = useState<string | null>(null)
   const [focus, setFocus] = useState<FocusRequest | null>(null)
   const [historyVersion, setHistoryVersion] = useState(0)
   const [retraining, setRetraining] = useState(false)
+  const [refreshingForecast, setRefreshingForecast] = useState(false)
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'error' } | null>(null)
 
   // sticky: stays until closed (for results worth reading, like a retrain summary).
@@ -80,6 +81,38 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
     }
   }
 
+  const quickVerify = async (segment: SegmentProps, flooded: boolean) => {
+    try {
+      await api.fieldVerify({
+        segment_id: segment.segment_id,
+        actual_verified_state: flooded,
+        verified_by: localStorage.getItem('fg.operator')?.trim() || null,
+      })
+      notify(
+        flooded
+          ? `${segment.road_name ?? 'Road'} logged as flooded. Drivers are now warned.`
+          : `${segment.road_name ?? 'Road'} logged as clear.`,
+      )
+      setHistoryVersion((v) => v + 1)
+      await refresh()
+    } catch (e) {
+      handleError(e)
+    }
+  }
+
+  const refreshForecast = async () => {
+    setRefreshingForecast(true)
+    try {
+      const f = await api.refreshForecast()
+      notify(forecastLine(f))
+      await refresh()
+    } catch (e) {
+      handleError(e)
+    } finally {
+      setRefreshingForecast(false)
+    }
+  }
+
   const retrain = async () => {
     setRetraining(true)
     try {
@@ -120,7 +153,7 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
                 </button>
               </div>
               <p className="mb-3 text-xs text-slate-400">
-                AI {pct(selected.ai_flood_probability)} · basin {Math.round(selected.basin_risk_score)} · elevation{' '}
+                AI now {pct(selected.ai_flood_probability)} · forecast {pct(validForecast(selected))} · basin {Math.round(selected.basin_risk_score)} · elevation{' '}
                 {selected.min_elevation ?? '?'}–{selected.max_elevation ?? '?'} m
                 {selectedSegmentId?.reportId && ' · unconfirmed traffic anomaly'}
               </p>
@@ -151,6 +184,9 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
             onLocateSegment={locateSegment}
             onLocateReport={locateReport}
             onForceClose={forceClose}
+            onQuickVerify={quickVerify}
+            onRefreshForecast={refreshForecast}
+            refreshingForecast={refreshingForecast}
           />
         </div>
       </div>
@@ -163,7 +199,7 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
           onDone={async (flooded) => {
             setVerifyTarget(null)
             setSelectedSegmentId(null)
-            notify(flooded ? 'Logged as flooded. Reports confirmed.' : 'Logged as false alarm. Reports closed.')
+            notify(flooded ? 'Logged as flooded. Drivers are warned on this road.' : 'Logged as clear. Reports on this road closed.')
             setHistoryVersion((v) => v + 1)
             await refresh()
           }}

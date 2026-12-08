@@ -14,7 +14,29 @@ export interface SegmentProps {
   baseline_speed_kmh?: number
   basin_risk_score: number
   ai_flood_probability: number
+  forecast_flood_probability?: number
+  forecast_peak_at?: string | null
   last_verified_at?: string | null
+}
+
+/** A road on the field-check list: its risk now or in the next 24 h, worst first. */
+export interface FieldCheckProps extends SegmentProps {
+  risk: number
+  forecast_flood_probability: number
+  forecast_peak_at: string | null
+  last_verified_flooded: boolean | null
+}
+
+export interface ForecastStatus {
+  fetched_at: string
+  horizon_hours: number
+  total_mm: number
+  peak_1h_mm: number
+  peak_rain_at: string | null
+  first_rain_at: string | null
+  wet_hours: number
+  segments_scored: number
+  is_stale: boolean
 }
 
 export interface ReportProps {
@@ -79,6 +101,7 @@ export interface Stats {
 
 export type Segments = FeatureCollection<LineString, SegmentProps>
 export type Reports = FeatureCollection<Point, ReportProps>
+export type FieldChecks = FeatureCollection<LineString, FieldCheckProps>
 
 export interface Overview {
   weather: WeatherStatus | null
@@ -88,6 +111,8 @@ export interface Overview {
   traffic_anomalies: Reports
   high_probability_segments: Segments
   needs_verification_segments: Segments
+  forecast: ForecastStatus | null
+  field_check_segments: FieldChecks
   recent_verifications: Verification[]
   model: ModelInfo
 }
@@ -96,6 +121,7 @@ export interface FieldVerify {
   segment_id: number
   report_id?: string | null
   actual_verified_state: boolean
+  severity_level?: 1 | 2 | 3
   admin_notes?: string | null
   verified_by?: string | null
 }
@@ -144,4 +170,5 @@ export const api = {
   fieldVerify: (body: FieldVerify) => admin<unknown>('/field-verify', { method: 'POST', body: JSON.stringify(body) }),
   closeReport: (id: string) => admin<ReportProps>(`/reports/${id}/close`, { method: 'POST' }),
   retrain: () => admin<RetrainResult>('/retrain-model', { method: 'POST' }),
+  refreshForecast: () => admin<ForecastStatus>('/forecast/refresh', { method: 'POST' }),
 }

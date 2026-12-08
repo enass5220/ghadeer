@@ -4,6 +4,9 @@
   (current rainfall + terrain features) and writes road_segments.ai_flood_probability.
   Roads whose terrain matches a road citizens or operators confirmed flooded are raised
   towards the hazard threshold in a comparable storm (floodml.similarity).
+- `score_forecast` does the same for every wet hour of the next 24 hours of forecast rain
+  and keeps each road's worst hour in road_segments.forecast_flood_probability, so risky
+  roads show up before a storm starts, ready for a field check.
 - `retrain` runs ml-pipeline/train_model.py on the collected ground-truth labels (plus the
   synthetic bootstrap) in a subprocess, then hot-reloads the new model in this process.
 
@@ -24,6 +27,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
+from services.weather import RainForecast
 
 log = logging.getLogger("floodguard.ml")
 
@@ -87,6 +91,35 @@ class FloodPredictor:
         probs, _ = flood_probability(self._model, self.meta, build_features(rows))
         return [float(p) for p in probs]
 
+    def predict_peak(
+        self, segments: list[dict[str, Any]], hours: list[RainInputs]
+    ) -> tuple[list[float], list[int | None]]:
+        """Each segment's highest probability over `hours`, and the index of that hour.
+
+        Terrain features are built once; only the rain columns change from hour to hour.
+        """
+        if self._model is None:
+            raise RuntimeError(self.error or "model not loaded")
+        import numpy as np
+        from floodml.features import build_features, feature_row
+        from floodml.predict import flood_probability
+
+        best = np.zeros(len(segments))
+        best_hour: list[int | None] = [None] * len(segments)
+        if not segments or not hours:
+            return best.tolist(), best_hour
+        X = build_features(segments)
+        for i, rain in enumerate(hours):
+            rain_features = feature_row(_rain_row(rain))
+            for col in RAIN_FEATURES:
+                X[col] = rain_features[col]
+            probs, _ = flood_probability(self._model, self.meta, X)
+            better = np.asarray(probs) > best
+            best = np.where(better, probs, best)
+            for j in np.flatnonzero(better):
+                best_hour[j] = i
+        return [float(p) for p in best], best_hour
+
     def info(self) -> dict[str, Any]:
         keys = (
             "trained_at",
@@ -109,6 +142,25 @@ class FloodPredictor:
                 "prototype_count"
             ),
         }
+
+
+# Features that depend only on the weather, not on the road (floodml.features).
+RAIN_FEATURES = (
+    "precipitation_1h_mm",
+    "precipitation_3h_mm",
+    "precipitation_24h_mm",
+    "soil_moisture_m3m3",
+    "rain_intensity_ratio",
+)
+
+
+def _rain_row(rain: RainInputs) -> dict[str, Any]:
+    return {
+        "precipitation_1h_mm": rain.precipitation_1h_mm,
+        "precipitation_24h_mm": rain.precipitation_24h_mm,
+        "precipitation_3h_mm": rain.precipitation_3h_mm,
+        "soil_moisture_m3m3": rain.soil_moisture_m3m3,
+    }
 
 
 _predictor: FloodPredictor | None = None
@@ -146,6 +198,54 @@ async def score_segments(session: AsyncSession, rain: RainInputs) -> int:
         [
             {"id": s["segment_id"], "p": round(min(max(p, 0.0), 0.999), 3)}
             for s, p in zip(segments, probs, strict=True)
+        ],
+    )
+    return len(segments)
+
+
+async def score_forecast(session: AsyncSession, forecast: RainForecast) -> int:
+    """Set every segment's forecast_flood_probability to its worst forecast hour.
+
+    Only wet hours (rain in the 3 hours up to them) are scored: a dry hour cannot flood a
+    road. With no rain forecast every road is reset to 0. Returns segments scored (0 if no
+    model loaded, in which case the previous forecast scores are left untouched).
+    """
+    predictor = get_predictor()
+    if not predictor.loaded:
+        return 0
+    wet = forecast.wet_hours
+    if not wet:
+        result = await session.execute(
+            text("UPDATE road_segments SET forecast_flood_probability = 0, forecast_peak_at = NULL")
+        )
+        return result.rowcount or 0
+    segments = (await session.execute(text(SEGMENT_FEATURES_SQL))).mappings().all()
+    if not segments:
+        return 0
+    hours = [
+        RainInputs(
+            precipitation_1h_mm=h.precipitation_1h_mm,
+            precipitation_24h_mm=h.precipitation_24h_mm,
+            precipitation_3h_mm=h.precipitation_3h_mm,
+            soil_moisture_m3m3=h.soil_moisture_m3m3,
+        )
+        for h in wet
+    ]
+    probs, peak_idx = await asyncio.to_thread(
+        predictor.predict_peak, [dict(s) for s in segments], hours
+    )
+    await session.execute(
+        text(
+            "UPDATE road_segments SET forecast_flood_probability = :p, forecast_peak_at = :at "
+            "WHERE segment_id = :id"
+        ),
+        [
+            {
+                "id": s["segment_id"],
+                "p": round(min(max(p, 0.0), 0.999), 3),
+                "at": wet[i].at if i is not None else None,
+            }
+            for s, p, i in zip(segments, probs, peak_idx, strict=True)
         ],
     )
     return len(segments)

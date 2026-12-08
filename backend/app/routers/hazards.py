@@ -16,10 +16,12 @@ async def active_hazards(
     ),
     session: AsyncSession = Depends(get_session),
 ) -> HazardCollection:
-    """All active flood reports, plus risky road segments while it is raining.
+    """All active flood reports, plus risky road segments.
 
-    Segment hazards (basin_risk_score > 75 or ai_flood_probability >= 0.70) are only
-    included when the latest fresh weather observation says it is raining.
+    While the latest fresh weather observation says it is raining: segments with
+    basin_risk_score > 75 or ai_flood_probability >= 0.70. At any time: segments whose
+    24 h rain forecast gives forecast_flood_probability >= 0.70 (risk_reason 'forecast',
+    shown to drivers as "possible flooding"), until 2 hours after their worst forecast hour.
 
     vehicle_tier hides reports that vehicle can drive through: a report is kept when its
     vehicle_clearance_min is above the tier, or when it is impassable (severity 3).
@@ -31,7 +33,5 @@ async def active_hazards(
         params = {"tier": vehicle_tier}
     reports = await report_features(session, where, params)
     raining = await is_raining_now(session)
-    features = reports.features
-    if raining:
-        features = features + (await risky_segment_features(session)).features
+    features = reports.features + (await risky_segment_features(session, raining)).features
     return HazardCollection(features=features, is_raining=raining)

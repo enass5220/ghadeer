@@ -9,11 +9,13 @@ interface Props {
   gpsError: string | null
   /** Hazards on the map; 0 says so in the banner, so an empty map does not look broken. */
   hazardCount: number
+  /** Roads the AI forecasts may flood in the coming rain. */
+  forecastCount?: number
 }
 
 const time = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
-export default function TopBar({ tier, onTier, isRaining, offlineSince, gpsError, hazardCount }: Props) {
+export default function TopBar({ tier, onTier, isRaining, offlineSince, gpsError, hazardCount, forecastCount = 0 }: Props) {
   let banner: { text: string; cls: string }
   if (offlineSince !== null) {
     banner = { text: `Offline · using hazards saved ${time(offlineSince)}`, cls: 'bg-slate-700/90 text-white' }
@@ -22,6 +24,9 @@ export default function TopBar({ tier, onTier, isRaining, offlineSince, gpsError
   } else if (isRaining) {
     const text = hazardCount === 0 ? '🌧 Raining now · no flooded roads reported yet' : '🌧 Raining now · flood-prone roads shown'
     banner = { text, cls: 'bg-sky-700/90 text-white' }
+  } else if (forecastCount > 0) {
+    const roads = forecastCount === 1 ? '1 road' : `${forecastCount} roads`
+    banner = { text: `Rain on the way · possible flooding on ${roads}`, cls: 'bg-purple-700/90 text-white' }
   } else {
     const text = hazardCount === 0 ? 'No rain · no flooded roads reported right now' : 'No rain right now'
     banner = { text, cls: 'bg-slate-800/70 text-slate-200' }

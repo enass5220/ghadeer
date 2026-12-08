@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { type WeatherStatus, api } from '../lib/api'
-import { pct } from '../lib/format'
+import { SEVERITY, pct, validForecast } from '../lib/format'
 import type { VerifyTarget } from './Sidebar'
 
 interface Props {
@@ -15,6 +15,7 @@ const OPERATOR_KEY = 'fg.operator'
 export default function VerifyModal({ target, weather, onClose, onDone }: Props) {
   const [notes, setNotes] = useState('')
   const [operator, setOperator] = useState(() => localStorage.getItem(OPERATOR_KEY) ?? '')
+  const [severity, setSeverity] = useState<1 | 2 | 3>(2)
   const [saving, setSaving] = useState<boolean | null>(null)
   const [error, setError] = useState<string | null>(null)
   const s = target.segment
@@ -34,6 +35,7 @@ export default function VerifyModal({ target, weather, onClose, onDone }: Props)
         segment_id: s.segment_id,
         report_id: target.reportId ?? null,
         actual_verified_state: flooded,
+        severity_level: severity,
         admin_notes: notes.trim() || null,
         verified_by: operator.trim() || null,
       })
@@ -67,8 +69,10 @@ export default function VerifyModal({ target, weather, onClose, onDone }: Props)
 
         <dl className="mb-4 grid grid-cols-3 gap-2 text-center">
           <div className="rounded-lg bg-slate-800 p-2">
-            <dt className="text-[11px] text-slate-400">AI probability</dt>
-            <dd className="text-lg font-bold">{pct(s.ai_flood_probability)}</dd>
+            <dt className="text-[11px] text-slate-400">AI risk (now / 24 h)</dt>
+            <dd className="text-lg font-bold">
+              {pct(s.ai_flood_probability)} / {pct(validForecast(s))}
+            </dd>
           </div>
           <div className="rounded-lg bg-slate-800 p-2">
             <dt className="text-[11px] text-slate-400">Basin score</dt>
@@ -79,6 +83,24 @@ export default function VerifyModal({ target, weather, onClose, onDone }: Props)
             <dd className="text-lg font-bold">{rain}</dd>
           </div>
         </dl>
+
+        <fieldset className="mb-3">
+          <legend className="mb-1 text-sm text-slate-300">If flooded, how deep?</legend>
+          <div className="grid grid-cols-3 gap-2">
+            {([1, 2, 3] as const).map((lvl) => (
+              <button
+                key={lvl}
+                type="button"
+                aria-pressed={severity === lvl}
+                onClick={() => setSeverity(lvl)}
+                className={`rounded-lg px-2 py-2 text-xs font-semibold ${severity === lvl ? 'bg-slate-700 text-white' : 'bg-slate-800 text-slate-400'}`}
+                style={severity === lvl ? { boxShadow: `0 0 0 2px ${SEVERITY[lvl].color}` } : undefined}
+              >
+                {SEVERITY[lvl].label}
+              </button>
+            ))}
+          </div>
+        </fieldset>
 
         <label className="mb-1 block text-sm text-slate-300" htmlFor="notes">
           Field notes (optional)
@@ -119,8 +141,8 @@ export default function VerifyModal({ target, weather, onClose, onDone }: Props)
           </button>
         </div>
         <p className="mt-3 text-xs text-slate-500">
-          {target.reportId ? 'The linked report' : 'Active reports on this road'} will be confirmed or closed, and
-          this check is saved as a training label.
+          {target.reportId ? 'The linked report' : 'Active reports on this road'} will be confirmed or closed (a
+          flooded road with no report gets one, so drivers are warned), and this check is saved as a training label.
         </p>
       </div>
     </div>

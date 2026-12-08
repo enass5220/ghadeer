@@ -13,7 +13,8 @@ import {
   SEVERITY,
   UNCONFIRMED_COLOR,
   hazardId,
-  isUnconfirmedSource,
+  isForecast,
+  isUnconfirmed,
   isUnsafeFor,
 } from '../lib/hazards'
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
@@ -39,7 +40,7 @@ function styled(hazards: Hazard[], tier: Tier): FeatureCollection {
     type: 'FeatureCollection',
     features: hazards.map((h) => {
       const report = h.properties.hazard_type === 'report' ? h.properties : null
-      const unconfirmed = report ? isUnconfirmedSource(report.source_type) : false
+      const unconfirmed = report ? isUnconfirmed(report) : isForecast(h)
       return {
         ...h,
         properties: {
@@ -91,14 +92,15 @@ export default function MapView({
       m.addSource('hazards', { type: 'geojson', data: latestData.current })
       m.addSource('me', { type: 'geojson', data: EMPTY })
 
-      // Flood-prone road segments (shown while raining, or offline in a storm).
+      // Flood-prone road segments (shown while raining, offline in a storm, or forecast).
       m.addLayer({
         id: 'segments',
         type: 'line',
         source: 'hazards',
         filter: ['==', ['get', 'hazard_type'], 'segment_risk'],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        paint: { 'line-color': '#dc2626', 'line-width': 7, 'line-opacity': 0.55, 'line-dasharray': [1.5, 1] },
+        // AI forecasts (possible flooding, nothing seen yet) are purple like other unconfirmed signals.
+        paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.55, 'line-dasharray': [1.5, 1] },
       })
       // Pulsing halo behind unconfirmed (traffic anomaly / AI) pins.
       m.addLayer({

@@ -27,7 +27,8 @@ async def list_segments(
             f"""
             SELECT ST_AsGeoJSON(geom)::json AS geometry, segment_id, road_name,
                    min_elevation::float, max_elevation::float, baseline_speed_kmh::float,
-                   basin_risk_score::float, ai_flood_probability::float
+                   basin_risk_score::float, ai_flood_probability::float,
+                   forecast_flood_probability::float, forecast_peak_at
             FROM road_segments WHERE {where}
             ORDER BY segment_id
             """

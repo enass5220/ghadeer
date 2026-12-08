@@ -20,14 +20,20 @@ export interface ReportHazardProps {
   last_confirmed_at: string
 }
 
-/** A road segment flagged as risky while it rains (chronic basin or high AI probability). */
+/**
+ * A road segment flagged as risky: while it rains, a chronic basin or a high AI probability;
+ * at any time, a high AI forecast for the next 24 hours ("possible flooding").
+ */
 export interface SegmentHazardProps {
   hazard_type: 'segment_risk'
   segment_id: number
   road_name: string | null
   basin_risk_score: number
   ai_flood_probability: number
-  risk_reason: 'basin' | 'ai'
+  forecast_flood_probability?: number
+  /** The forecast hour this road is most at risk (risk_reason 'forecast'). */
+  forecast_peak_at?: string | null
+  risk_reason: 'basin' | 'ai' | 'forecast'
 }
 
 export type ReportHazard = Feature<Point, ReportHazardProps>

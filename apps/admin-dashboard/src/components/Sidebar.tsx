@@ -1,8 +1,8 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useState } from 'react'
-import { type Overview, type ReportProps, type SegmentProps, type Segments, type Verification, api } from '../lib/api'
-import { SEVERITY, SOURCE_LABEL, ago, isUnconfirmedMachine, pct } from '../lib/format'
+import { type FieldCheckProps, type Overview, type ReportProps, type SegmentProps, type Segments, type Verification, api } from '../lib/api'
+import { SEVERITY, SOURCE_LABEL, ago, clock, forecastLine, isUnconfirmedMachine, pct, untilLabel } from '../lib/format'
 
-export type Tab = 'queue' | 'reports' | 'history'
+export type Tab = 'checks' | 'queue' | 'reports' | 'history'
 
 export interface VerifyTarget {
   segment: SegmentProps
@@ -21,6 +21,9 @@ interface Props {
   onLocateSegment: (segmentId: number) => void
   onLocateReport: (r: ReportProps, coords: [number, number]) => void
   onForceClose: (reportId: string) => Promise<void>
+  onQuickVerify: (segment: SegmentProps, flooded: boolean) => Promise<void>
+  onRefreshForecast: () => Promise<void>
+  refreshingForecast: boolean
 }
 
 function TabButton({ active, onClick, label, count }: { active: boolean; onClick: () => void; label: string; count?: number }) {
@@ -44,15 +47,57 @@ export default function Sidebar(p: Props) {
   const anomalies = p.overview?.traffic_anomalies.features ?? []
   const reports = (p.overview?.active_reports.features ?? []).filter((f) => !isUnconfirmedMachine(f.properties))
   const segById = new Map((p.segments?.features ?? []).map((f) => [f.properties.segment_id, f.properties]))
+  const checks = p.overview?.field_check_segments.features ?? []
 
   return (
     <aside className="flex h-full min-h-0 flex-col bg-slate-900 text-slate-100">
       <div role="tablist" className="flex border-b border-slate-800">
-        <TabButton active={p.tab === 'queue'} onClick={() => p.onTab('queue')} label="Needs Verification" count={queueSegments.length + anomalies.length} />
+        <TabButton active={p.tab === 'checks'} onClick={() => p.onTab('checks')} label="Field Check" count={checks.length} />
+        <TabButton active={p.tab === 'queue'} onClick={() => p.onTab('queue')} label="Alerts" count={queueSegments.length + anomalies.length} />
         <TabButton active={p.tab === 'reports'} onClick={() => p.onTab('reports')} label="Active Reports" count={reports.length} />
         <TabButton active={p.tab === 'history'} onClick={() => p.onTab('history')} label="History" />
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {p.tab === 'checks' && (
+          <div className="space-y-2">
+            <div className={`rounded-lg p-3 text-xs ${p.overview?.forecast?.wet_hours ? 'bg-sky-950/70 text-sky-100' : 'bg-slate-800/60 text-slate-300'}`}>
+              <p>{forecastLine(p.overview?.forecast ?? null)}</p>
+              <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                <span>
+                  {p.overview?.forecast
+                    ? `Updated ${ago(p.overview.forecast.fetched_at)}${p.overview.forecast.is_stale ? ' (stale)' : ''}`
+                    : ''}
+                </span>
+                <button
+                  disabled={p.refreshingForecast}
+                  onClick={() => void p.onRefreshForecast()}
+                  className="rounded-md bg-slate-700 px-2 py-1 font-medium text-slate-100 hover:bg-slate-600 disabled:opacity-50"
+                >
+                  {p.refreshingForecast ? 'Refreshing…' : 'Refresh forecast'}
+                </button>
+              </div>
+            </div>
+            {checks.length === 0 && (
+              <Empty text={p.overview?.is_raining ? 'No road scores high enough to check right now.' : 'No road is at risk in the forecast. Nothing to check.'} />
+            )}
+            {checks.length > 0 && (
+              <p className="px-1 text-[11px] text-slate-500">
+                Roads most likely to flood, worst first. Tap Flooded or Clear when you see the road: every check trains the model.
+              </p>
+            )}
+            {checks.map((f, i) => (
+              <FieldCheckCard
+                key={f.properties.segment_id}
+                rank={i + 1}
+                c={f.properties}
+                onLocate={() => p.onLocateSegment(f.properties.segment_id)}
+                onDetails={() => p.onVerify({ segment: f.properties, context: 'AI forecast' })}
+                onQuick={(flooded) => p.onQuickVerify(f.properties, flooded)}
+              />
+            ))}
+          </div>
+        )}
+
         {p.tab === 'queue' && (
           <div className="space-y-2">
             {queueSegments.length + anomalies.length === 0 && <Empty text="Nothing awaiting field confirmation." />}
@@ -113,6 +158,62 @@ export default function Sidebar(p: Props) {
         {p.tab === 'history' && <History version={p.historyVersion} segById={segById} />}
       </div>
     </aside>
+  )
+}
+
+function FieldCheckCard({ rank, c, onLocate, onDetails, onQuick }: {
+  rank: number
+  c: FieldCheckProps
+  onLocate: () => void
+  onDetails: () => void
+  onQuick: (flooded: boolean) => Promise<void>
+}) {
+  const [saving, setSaving] = useState<boolean | null>(null)
+  const tone = c.risk >= 0.7 ? 'bg-red-500/20 text-red-300' : c.risk >= 0.4 ? 'bg-orange-500/20 text-orange-300' : 'bg-yellow-500/20 text-yellow-200'
+  const accent = c.risk >= 0.7 ? 'border-red-500' : c.risk >= 0.4 ? 'border-orange-500' : 'border-yellow-500'
+  const when =
+    c.forecast_peak_at && c.forecast_flood_probability >= c.risk
+      ? `worst ${untilLabel(c.forecast_peak_at)} (${clock(c.forecast_peak_at)})`
+      : 'raining now'
+  const quick = async (flooded: boolean) => {
+    setSaving(flooded)
+    try {
+      await onQuick(flooded)
+    } finally {
+      setSaving(null)
+    }
+  }
+  return (
+    <Card accent={accent}>
+      <Row
+        title={`${rank}. ${c.road_name ?? `Segment ${c.segment_id}`}`}
+        badge={<Badge cls={tone}>AI {pct(c.risk)}</Badge>}
+      />
+      <p className="text-xs text-slate-400">
+        {when} · basin {Math.round(c.basin_risk_score)} · last check{' '}
+        {c.last_verified_at ? `${ago(c.last_verified_at)} (${c.last_verified_flooded ? 'flooded' : 'clear'})` : 'never'}
+      </p>
+      <div className="mt-2 grid grid-cols-2 gap-2">
+        <button
+          disabled={saving !== null}
+          onClick={() => void quick(true)}
+          className="rounded-md bg-red-600 py-2 text-sm font-bold text-white hover:bg-red-500 disabled:opacity-50"
+        >
+          {saving === true ? 'Saving…' : 'Flooded'}
+        </button>
+        <button
+          disabled={saving !== null}
+          onClick={() => void quick(false)}
+          className="rounded-md bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-50"
+        >
+          {saving === false ? 'Saving…' : 'Clear'}
+        </button>
+      </div>
+      <Actions>
+        <Secondary onClick={onLocate}>Locate</Secondary>
+        <Secondary onClick={onDetails}>Add notes / depth…</Secondary>
+      </Actions>
+    </Card>
   )
 }
 

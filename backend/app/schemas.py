@@ -85,6 +85,20 @@ class WeatherStatus(BaseModel):
     is_stale: bool
 
 
+class ForecastStatus(BaseModel):
+    """The latest 24 h rain forecast the roads were scored on."""
+
+    fetched_at: datetime
+    horizon_hours: int
+    total_mm: float
+    peak_1h_mm: float
+    peak_rain_at: datetime | None
+    first_rain_at: datetime | None
+    wet_hours: int
+    segments_scored: int
+    is_stale: bool = Field(description="Older than 3 hours: the server was asleep")
+
+
 class VerificationOut(BaseModel):
     verification_id: uuid.UUID
     segment_id: int | None
@@ -139,6 +153,11 @@ class AdminOverview(BaseModel):
         description="Unconfirmed traffic anomaly reports awaiting field confirmation"
     )
     high_probability_segments: FeatureCollection
+    forecast: ForecastStatus | None = None
+    field_check_segments: FeatureCollection = Field(
+        description="Roads most likely to flood now or in the next 24 h, worst first, "
+        "not field-checked in the last 6 hours"
+    )
     needs_verification_segments: FeatureCollection = Field(
         description="AI probability >= 0.70 and no field check in the last 6 hours"
     )
@@ -164,6 +183,11 @@ class FieldVerifyCreate(BaseModel):
         default=None, ge=0, description="Default: latest fresh weather observation"
     )
     precipitation_24h_mm: float | None = Field(default=None, ge=0)
+    severity_level: Literal[1, 2, 3] = Field(
+        default=2,
+        description="Flooded with no active report on the road: depth of the report created "
+        "so drivers are warned (1 shallow, 2 curb-high, 3 impassable)",
+    )
     admin_notes: str | None = None
     verified_by: str | None = Field(default=None, max_length=100)
 
