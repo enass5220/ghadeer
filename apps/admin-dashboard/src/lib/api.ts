@@ -59,6 +59,10 @@ export interface ModelInfo {
   trained_at: string | null
   training_samples_count: number | null
   real_samples_count: number | null
+  real_positive_count?: number | null
+  crowd_report_samples_count?: number | null
+  hard_negative_samples_count?: number | null
+  terrain_prototype_count?: number | null
   f1_score: number | null
   precision: number | null
   recall: number | null

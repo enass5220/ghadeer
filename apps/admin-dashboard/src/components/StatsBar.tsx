@@ -1,5 +1,5 @@
 import type { ModelInfo, Overview } from '../lib/api'
-import { ago } from '../lib/format'
+import { ago, trainingMix } from '../lib/format'
 
 interface Props {
   overview: Overview | null
@@ -22,7 +22,7 @@ function modelLine(m: ModelInfo | undefined): string {
   if (!m) return ''
   if (!m.loaded) return 'No model loaded'
   const f1 = m.f1_score !== null ? `F1 ${m.f1_score.toFixed(2)}` : 'F1 n/a'
-  return `${f1} · ${m.training_samples_count ?? '?'} samples · ${ago(m.trained_at)}`
+  return `${f1} · ${m.training_samples_count ?? '?'} samples · trained ${ago(m.trained_at)}`
 }
 
 export default function StatsBar({ overview, retraining, onRetrain, onLogout }: Props) {
@@ -54,7 +54,10 @@ export default function StatsBar({ overview, retraining, onRetrain, onLogout }: 
         />
       </div>
       <div className="flex items-center gap-2">
-        <div className="hidden text-right text-[11px] text-slate-400 xl:block">{modelLine(overview?.model)}</div>
+        <div className="max-w-[18rem] text-right text-[11px] leading-tight text-slate-400" title={overview?.model?.error ?? undefined}>
+          <div>{modelLine(overview?.model)}</div>
+          {overview?.model?.loaded && <div className="text-slate-500">{trainingMix(overview.model)}</div>}
+        </div>
         <button
           onClick={onRetrain}
           disabled={retraining}
