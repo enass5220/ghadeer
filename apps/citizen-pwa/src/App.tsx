@@ -121,6 +121,7 @@ export default function App() {
         isRaining={data ? data.is_raining : null}
         offlineSince={offlineSince}
         gpsError={geo.error}
+        hazardCount={hazards.length}
       />
 
       {warning && (
