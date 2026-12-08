@@ -5,7 +5,7 @@
 For each point (lat,lon or a Google Maps link, short links resolved) it prints:
  * the nearest imported road segments (same Overpass query and splitting as
    import_osm_roads, so way/part keys match road_segments), with their basin score,
-   depression depth, elevation profile and rank among all segments;
+   depression depth and elevation profile;
  * the DEM elevations on a 9 x 9 grid of 3-arc-second cells (~90 m) around the point,
    to show whether the terrain there is a low spot at all at this resolution.
 
@@ -118,11 +118,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         cache=imp._read_cache_file(a.elevation_cache_file),
     )
     print(f"{len(pieces)} main-road segments, {len(grid.cache)} cached elevation cells")
-    scored = [s for s in imp.score_pieces(pieces, grid) if s.metrics]
-    ranked = sorted(scored, key=lambda s: -s.metrics.basin_score)
-    rank = {(s.piece.osm_way_id, s.piece.part): i + 1 for i, s in enumerate(ranked)}
-    hazards = sum(s.metrics.basin_score > imp.BASIN_HAZARD_ABOVE for s in scored)
-    print(f"{len(scored)} scored; {hazards} above {imp.BASIN_HAZARD_ABOVE:g}\n")
+    # Score only roads near the points: a handful of lookups, never the whole city.
+    near_pieces = [
+        pc
+        for pc in pieces
+        if any(point_segment_distance_m(pt, pc.coords) < 300 for _, pt in points)
+    ]
+    scored = [s for s in imp.score_pieces(near_pieces, grid) if s.metrics]
+    print(
+        f"{len(scored)} segments within 300 m scored (hazard cutoff {imp.BASIN_HAZARD_ABOVE:g})\n"
+    )
 
     for text, pt in points:
         print("=" * 78)
@@ -136,8 +141,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"'{pc.road_name}', {pc.length_m:.0f} m long"
             )
             print(
-                f"    basin {m.basin_score:6.2f}  rank {rank[(pc.osm_way_id, pc.part)]}"
-                f"/{len(scored)}  depth D {m.depression_depth:+.2f} m  dh {m.delta_h:.2f} m"
+                f"    basin {m.basin_score:6.2f}  depth D {m.depression_depth:+.2f} m"
+                f"  dh {m.delta_h:.2f} m"
                 f"  min {s.min_elevation} max {s.max_elevation}"
             )
             print("    profile: " + " ".join(f"{q['elevation_m']:g}" for q in s.profile))

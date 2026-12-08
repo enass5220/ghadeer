@@ -46,5 +46,5 @@ def test_probe_end_to_end(tmp_path, monkeypatch, capsys):
     lat, lon = NODES[2][1], NODES[2][0]
     assert probe.main([f"{lat},{lon}", "--overpass-file", str(src)]) == 0
     out = capsys.readouterr().out
-    assert "4 main-road segments" in out
+    assert "4 main-road segments" in out and "within 300 m" in out
     assert "0 m away: way" in out and "9x9 DEM grid" in out
