@@ -1,0 +1,46 @@
+# Read-only: why is (or isn't) a known flood spot scored as a basin?
+# Actions tab > "Probe flood spots" > Run workflow, paste "lat,lon" pairs or Google Maps
+# links separated by spaces. Prints the nearest road segments, their basin scores and
+# rank, and the DEM elevations around each spot. Writes nothing to the database.
+name: Probe flood spots
+
+on:
+  workflow_dispatch:
+    inputs:
+      points:
+        description: 'Space-separated "lat,lon" or Google Maps links'
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - name: Restore elevation cache
+        uses: actions/cache/restore@v4
+        with:
+          path: backend/elevation-cache.json
+          key: osm-elevation-probe-${{ github.run_id }}
+          restore-keys: osm-elevation-
+      - name: Probe
+        env:
+          POINTS: ${{ inputs.points }}
+        run: |
+          read -ra pts <<< "$POINTS"
+          python -m scripts.probe_points --elevation-cache-file elevation-cache.json "${pts[@]}" \
+            | tee probe.log
+          { echo '```'; cat probe.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
