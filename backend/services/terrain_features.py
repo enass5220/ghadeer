@@ -18,10 +18,10 @@ Computed in PostGIS:
   * near_lowland_or_sabkha: the segment is within NEAR_LOWLAND_M (500 m) of a sabkha,
     wetland or lowland basin polygon (touching counts).
   * upstream_catchment_score: how much higher ground slopes toward the segment's lowest
-    point. Over the DEM cells (Open-Meteo / Copernicus GLO-90, cached in elevation_cells)
+    point. Over the DEM cells (Copernicus GLO-30, cached in elevation_cells)
     within CATCHMENT_RADIUS_M (250 m) of the low point:
 
-        inflow = mean over cells of  max(cell_elevation - low_elevation, 0) / max(distance, 45 m)
+        inflow = mean over cells of  max(cell_elevation - low_elevation, 0) / max(distance, 15 m)
         score  = clamp(100 * inflow / CATCHMENT_FULL_SLOPE, 0, 100)
 
     i.e. the average slope from the surrounding ground down to the low point, with lower
@@ -35,15 +35,18 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
-from services.elevation import EARTH_RADIUS_M, LonLat, haversine_m
+from services.elevation import EARTH_RADIUS_M, GRID_PER_DEGREE, LonLat, haversine_m
 
 NEAR_LOWLAND_M = 500.0
 CATCHMENT_RADIUS_M = 250.0
-CATCHMENT_MIN_DISTANCE_M = 45.0  # half a DEM cell: the low point's own cell is not a cliff
+CATCHMENT_MIN_DISTANCE_M = 15.0  # half a DEM cell: the low point's own cell is not a cliff
 CATCHMENT_FULL_SLOPE = 0.02
-CATCHMENT_MIN_CELLS = 6
+CATCHMENT_MIN_CELLS = 50  # of ~240 GLO-30 cells within 250 m
+# Grid cells to scan around a low point for CATCHMENT_SQL (lon cells shrink with latitude;
+# 33 degrees covers Misrata).
+CATCHMENT_SPAN_LAT = math.ceil(math.degrees(CATCHMENT_RADIUS_M / EARTH_RADIUS_M) * GRID_PER_DEGREE)
+CATCHMENT_SPAN_LON = math.ceil(CATCHMENT_SPAN_LAT / math.cos(math.radians(33)))
 FORD_NODE_SNAP_M = 15.0
-GRID_PER_DEGREE = 1200  # 3 arc-seconds, as elevation_cells
 # Sabkha and the coast often lie just outside the road bbox: look a little wider.
 FEATURE_BBOX_MARGIN_DEG = 0.05
 
@@ -397,8 +400,10 @@ cells AS (
                                   4326)::geography) AS d
     FROM low l
     JOIN elevation_cells c
-      ON c.lat_idx BETWEEN round(l.lat * $5)::int - 4 AND round(l.lat * $5)::int + 4
-     AND c.lon_idx BETWEEN round(l.lon * $5)::int - 5 AND round(l.lon * $5)::int + 5
+      ON c.lat_idx BETWEEN round(l.lat * $5)::int - {CATCHMENT_SPAN_LAT}
+                       AND round(l.lat * $5)::int + {CATCHMENT_SPAN_LAT}
+     AND c.lon_idx BETWEEN round(l.lon * $5)::int - {CATCHMENT_SPAN_LON}
+                       AND round(l.lon * $5)::int + {CATCHMENT_SPAN_LON}
 ),
 agg AS (
     SELECT segment_id, COUNT(*) AS n,

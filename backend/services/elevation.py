@@ -1,16 +1,19 @@
-"""Topographical basin scoring from the free Open-Meteo Elevation API.
+"""Topographical basin scoring from Copernicus DEM elevations (free).
 
 For a road segment with elevation samples E along its length L (metres):
 
     delta_h   = max(E) - min(E)
     S         = delta_h / L                                  (steepness ratio)
     D         = AvgNeighborhoodElevation - min(E)            (depression depth, metres)
-    B_score   = clamp(20 * D + 300 * delta_h / max(L, 90), 0, 100)
+    B_score   = clamp(20 * D + 300 * delta_h / max(L, 30), 0, 100)
 
 Scaled to Misrata's real terrain: a sag ~3.5 m below its surroundings scores past the
-75 hazard cutoff (about the deepest 1-2% of main-road segments), 5 m saturates. L is
-floored at 90 m, the resolution of the Copernicus GLO-90 DEM Open-Meteo serves, so a
-short piece crossing one 1 m elevation step does not read as a steep ramp.
+75 hazard cutoff, 5 m saturates. L is floored at 30 m, the resolution of the Copernicus
+GLO-30 DEM (class Glo30), so a short piece crossing one DEM step does not read as a ramp.
+
+Heights come from Copernicus GLO-30 (1 arc-second, ~30 m, decimal metres), read from the
+free AWS open-data tiles. Open-Meteo's Elevation API (GLO-90, ~90 m, whole metres) is the
+fallback when rasterio is not installed.
 
 The neighbourhood is a ring of points around the segment's lowest sample, so D says
 how far the low point sits below its surroundings: a sag that collects water.
@@ -18,8 +21,11 @@ how far the low point sits below its surroundings: a sag that collects water.
 
 import json
 import math
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import httpx
 from sqlalchemy import text
@@ -36,7 +42,9 @@ DEFAULT_NEIGHBORHOOD_RADIUS_M = 150.0
 NEIGHBORHOOD_POINTS = 8
 DEPTH_WEIGHT = 20.0  # score points per metre of depression
 STEEPNESS_WEIGHT = 300.0  # score points per unit of delta_h / max(L, DEM_RESOLUTION_M)
-DEM_RESOLUTION_M = 90.0
+DEM_RESOLUTION_M = 30.0
+GRID_PER_DEGREE = 3600  # 1 arc-second: the GLO-30 grid, as elevation_cells
+GLO30_URL = "https://copernicus-dem-30m.s3.amazonaws.com/{0}/{0}.tif"
 
 
 @dataclass(frozen=True)
@@ -132,6 +140,68 @@ def ring_points(
         (lon + dlon * math.sin(2 * math.pi * k / n), lat + dlat * math.cos(2 * math.pi * k / n))
         for k in range(n)
     ]
+
+
+# --------------------------------------------------------------------------- GLO-30
+
+
+def glo30_tile(point: LonLat) -> str:
+    """Name of the 1-degree Copernicus GLO-30 tile holding point."""
+    lon, lat = point
+    ns, ew = ("N" if lat >= 0 else "S"), ("E" if lon >= 0 else "W")
+    return (
+        f"Copernicus_DSM_COG_10_{ns}{abs(math.floor(lat)):02d}_00_"
+        f"{ew}{abs(math.floor(lon)):03d}_00_DEM"
+    )
+
+
+class Glo30:
+    """Copernicus GLO-30 heights from the free AWS open-data tiles (no key, no limits).
+
+    Each 1-degree tile (7-25 MB around Misrata) is downloaded once into cache_dir and read
+    locally. There is no tile over open sea (HTTP 404): those points are 0 m.
+    """
+
+    def __init__(self, cache_dir: Path, client: httpx.Client):
+        import rasterio  # optional: pip install rasterio (ImportError -> use Open-Meteo)
+
+        self._rasterio = rasterio
+        self.cache_dir = cache_dir
+        self.client = client
+        self._tiles: dict[str, Any] = {}
+
+    def _open(self, name: str) -> Any:
+        if name not in self._tiles:
+            path = self.cache_dir / f"{name}.tif"
+            if not path.exists():
+                resp = self.client.get(GLO30_URL.format(name))
+                if resp.status_code == 404:
+                    self._tiles[name] = None
+                    return None
+                resp.raise_for_status()
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                part = path.with_suffix(".part")
+                part.write_bytes(resp.content)
+                part.replace(path)
+            self._tiles[name] = self._rasterio.open(path)
+        return self._tiles[name]
+
+    def heights(self, points: Sequence[LonLat]) -> list[float]:
+        out = [0.0] * len(points)
+        by_tile: dict[str, list[int]] = defaultdict(list)
+        for i, p in enumerate(points):
+            by_tile[glo30_tile(p)].append(i)
+        for name, idx in by_tile.items():
+            src = self._open(name)
+            if src is not None:
+                for i, v in zip(idx, src.sample([points[i] for i in idx], indexes=1), strict=True):
+                    out[i] = round(float(v[0]), 2)
+        return out
+
+    def close(self) -> None:
+        for src in self._tiles.values():
+            if src is not None:
+                src.close()
 
 
 # --------------------------------------------------------------------------- Open-Meteo

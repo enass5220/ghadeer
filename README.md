@@ -105,8 +105,15 @@ Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 
 `rescore_segment(session, segment_id)` samples the segment every 20 m and a 150 m ring around
 its lowest point via the Open-Meteo Elevation API, then stores the profile, min/max elevation and
-`B = clamp(20 * D + 300 * delta_h / max(L, 90 m), 0, 100)` where `D` is depression depth in metres
-(a sag about 3.5 m below its surroundings passes the 75 hazard cutoff; 90 m is the DEM resolution).
+`B = clamp(20 * D + 300 * delta_h / max(L, 30 m), 0, 100)` where `D` is depression depth in metres
+(a sag about 3.5 m below its surroundings passes the 75 hazard cutoff; 30 m is the DEM resolution).
+
+The importer reads heights from Copernicus GLO-30 (30 m cells, decimal metres), free from the AWS
+open-data tiles with no key or limits (`services/elevation.py`, `Glo30`; needs `pip install rasterio`).
+Without rasterio it falls back to the Open-Meteo Elevation API (GLO-90, 90 m, whole metres).
+Road facts that never change (elevation profile, basin score, length, coast distance, sabkha,
+catchment) are computed once on import and stored on `road_segments`; the scheduler only reads them.
+On dry days (no wet hour in the 24 h forecast) the model is not run at all.
 
 `backend/scripts/import_osm_roads.py` loads the real road network from OpenStreetMap and
 scores every segment the same way, in bulk; see DEPLOY.md, "Real roads from OpenStreetMap".

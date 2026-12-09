@@ -125,6 +125,10 @@ async def test_dry_forecast_resets_forecast_scores(trained_model, db_session):  
     await run_forecast(db_session, now, transport=_forecast_transport({}, now))
     assert all(p == 0 and at is None for p, at in (await _forecast(db_session)).values())
     assert (await weather.latest_forecast(db_session))["total_mm"] == 0
+    # Next dry run: the model is not run and no road is rewritten.
+    later = now + timedelta(hours=1)
+    await run_forecast(db_session, later, transport=_forecast_transport({}, later))
+    assert (await weather.latest_forecast(db_session))["segments_scored"] == 0
 
 
 async def test_no_model_keeps_previous_forecast_scores(model_dir, db_session):  # noqa: F811

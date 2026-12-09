@@ -6,11 +6,11 @@ For each point (lat,lon or a Google Maps link, short links resolved) it prints:
  * the nearest imported road segments (same Overpass query and splitting as
    import_osm_roads, so way/part keys match road_segments), with their basin score,
    depression depth and elevation profile;
- * the DEM elevations on a 9 x 9 grid of 3-arc-second cells (~90 m) around the point,
+ * the DEM elevations on a 9 x 9 grid of 1-arc-second GLO-30 cells (~30 m) around the point,
    to show whether the terrain there is a low spot at all at this resolution.
 
 Writes nothing to any database. Elevations come from --elevation-cache-file and, for
-cells not in it, from Open-Meteo (a few dozen lookups per point).
+cells not in it, from Copernicus GLO-30 (or Open-Meteo with --dem open-meteo).
 """
 
 import argparse
@@ -99,6 +99,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p.add_argument("--elevation-cache-file", type=Path)
     p.add_argument("--overpass-file", type=Path)
     p.add_argument("--nearest", type=int, default=4)
+    imp.add_dem_args(p)
     a = p.parse_args(argv)
 
     client = httpx.Client(timeout=30, headers={"User-Agent": imp.USER_AGENT})
@@ -116,6 +117,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         limiter=imp.RateLimiter(500, 4500),
         budget=3000,
         cache=imp._read_cache_file(a.elevation_cache_file),
+        dem=imp.make_dem(a, client),
     )
     print(f"{len(pieces)} main-road segments, {len(grid.cache)} cached elevation cells")
     # Score only roads near the points: a handful of lookups, never the whole city.
@@ -154,7 +156,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"\n  DEM at the point: {here:g} m; {lower} of {len(window)} cells within ~360 m "
             f"are lower, mean {sum(window) / len(window):.2f} m"
         )
-        print("  9x9 DEM grid (north up, ~90 m cells, [ ] = the point):")
+        print("  9x9 DEM grid (north up, ~30 m cells, [ ] = the point):")
         for row in dem_window(pt):
             print(
                 "   "

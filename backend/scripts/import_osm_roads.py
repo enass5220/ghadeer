@@ -8,13 +8,15 @@ Steps:
     (or read a saved Overpass JSON with --overpass-file).
  2. Split each way at junctions and cut pieces to at most --max-segment-m (default 250 m).
  3. Score each piece with the same formula as services/elevation.py: elevations sampled
-    along the road and on a ring around its low point, from the free Open-Meteo
-    Elevation API. Points are snapped to the DEM's 3-arc-second grid (~90 m, the
-    Copernicus GLO-90 resolution Open-Meteo serves), so neighbouring roads share lookups.
-    Fetched values are cached in the elevation_cells table, and requests are throttled
-    to stay under Open-Meteo's free limits (600/min, 5,000/hour, 10,000/day). When the
-    per-run budget or a daily limit runs out, the rest are stored unscored: run the
-    script again the next day and it carries on from the cache.
+    along the road and on a ring around its low point, from Copernicus GLO-30 (~30 m,
+    decimal heights, free AWS open-data tiles downloaded once into --dem-dir; needs
+    `pip install rasterio`). Points are snapped to the DEM's 1-arc-second grid, so
+    neighbouring roads share lookups, and values are cached in the elevation_cells table.
+    With --dem open-meteo (or without rasterio) heights come from the free Open-Meteo
+    Elevation API instead (GLO-90, ~90 m, whole metres), throttled to stay under its free
+    limits (600/min, 5,000/hour, 10,000/day). When the per-run budget or a daily limit
+    runs out, the rest are stored unscored: run the script again the next day and it
+    carries on from the cache.
  4. Upsert on (osm_way_id, osm_part): re-runs update rows in place and never touch
     ai_flood_probability, reports, telemetry or verifications.
  5. Optionally delete the hand-made sample segments (--replace-placeholders) and OSM rows
@@ -30,6 +32,7 @@ import asyncio
 import json
 import os
 import sys
+import tempfile
 import time
 from collections import deque
 from collections.abc import Iterable, Sequence
@@ -43,8 +46,10 @@ from app.dburl import to_asyncpg_dsn
 from services.elevation import (
     DEFAULT_NEIGHBORHOOD_RADIUS_M,
     DEFAULT_SAMPLE_SPACING_M,
+    GRID_PER_DEGREE,
     OPEN_METEO_MAX_COORDS,
     BasinMetrics,
+    Glo30,
     LonLat,
     compute_basin_metrics,
     ring_points,
@@ -72,7 +77,7 @@ OPEN_METEO_ELEVATION_URL = os.environ.get(
     "OPEN_METEO_ELEVATION_URL", "https://api.open-meteo.com/v1/elevation"
 )
 USER_AGENT = "FloodGuard-road-import/1.0 (+https://github.com/enass5220/ghadeer)"
-GRID_PER_DEGREE = 1200  # 3 arc-seconds
+DEFAULT_DEM_DIR = Path(tempfile.gettempdir()) / "floodguard-glo30"
 BASIN_HAZARD_ABOVE = 75.0  # app.queries.BASIN_RISK_HAZARD_ABOVE
 
 Cell = tuple[int, int]  # (lat_idx, lon_idx)
@@ -124,20 +129,30 @@ class RateLimiter:
 
 @dataclass
 class ElevationGrid:
-    """Elevation per DEM grid cell, fetched from Open-Meteo on demand and cached."""
+    """Elevation per DEM grid cell, looked up on demand and cached.
+
+    From GLO-30 when dem is set (no limits); otherwise from Open-Meteo through client,
+    within budget and limiter.
+    """
 
     client: httpx.Client | None
     limiter: RateLimiter | None
-    budget: int  # most coordinates this run may send
+    budget: int  # most coordinates this run may send to Open-Meteo
     cache: dict[Cell, float] = field(default_factory=dict)
     new: dict[Cell, float] = field(default_factory=dict)
     sent: int = 0
     exhausted: str | None = None
     retry_sleep: float = 60.0
+    dem: Glo30 | None = None
 
     def ensure(self, cells: Iterable[Cell]) -> None:
         """Fetch every cell not yet cached. Raises BudgetExhausted when out of calls."""
         missing = sorted({c for c in cells if c not in self.cache})
+        if missing and self.dem is not None:
+            values = self.dem.heights([cell_center(c) for c in missing])
+            self.cache.update(zip(missing, values, strict=True))
+            self.new.update(zip(missing, values, strict=True))
+            return
         if missing and self.exhausted:
             raise BudgetExhausted(self.exhausted)
         for i in range(0, len(missing), OPEN_METEO_MAX_COORDS):
@@ -514,8 +529,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--offline",
         action="store_true",
-        help="never call Open-Meteo; score only from cached elevations",
+        help="fetch no elevations; score only from cached ones",
     )
+    add_dem_args(p)
     p.add_argument(
         "--elevation-cache-file",
         type=Path,
@@ -549,12 +565,37 @@ def _read_cache_file(path: Path | None) -> dict[Cell, float]:
     if not path or not path.exists():
         return {}
     raw = json.loads(path.read_text())
-    return {tuple(map(int, k.split(","))): float(v) for k, v in raw.items()}
+    if raw.get("grid_per_degree") != GRID_PER_DEGREE:
+        print(f"ignoring {path}: cached on another DEM grid", flush=True)
+        return {}
+    return {tuple(map(int, k.split(","))): float(v) for k, v in raw["cells"].items()}
 
 
 def _write_cache_file(path: Path | None, cache: dict[Cell, float]) -> None:
     if path:
-        path.write_text(json.dumps({f"{a},{b}": v for (a, b), v in cache.items()}))
+        cells = {f"{a},{b}": v for (a, b), v in cache.items()}
+        path.write_text(json.dumps({"grid_per_degree": GRID_PER_DEGREE, "cells": cells}))
+
+
+def add_dem_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument(
+        "--dem",
+        choices=("glo30", "open-meteo"),
+        default="glo30",
+        help="elevation source: Copernicus GLO-30 tiles (30 m) or Open-Meteo (90 m)",
+    )
+    p.add_argument("--dem-dir", type=Path, default=DEFAULT_DEM_DIR, help="GLO-30 tile cache")
+
+
+def make_dem(a: argparse.Namespace, client: httpx.Client | None) -> Glo30 | None:
+    """The GLO-30 source, or None to use Open-Meteo (asked for, offline, or no rasterio)."""
+    if client is None or a.dem != "glo30":
+        return None
+    try:
+        return Glo30(a.dem_dir, client)
+    except ImportError:
+        print("rasterio is not installed: using Open-Meteo (90 m) elevations", flush=True)
+        return None
 
 
 async def run(a: argparse.Namespace) -> int:
@@ -574,6 +615,7 @@ async def run(a: argparse.Namespace) -> int:
         conn = await asyncpg.connect(to_asyncpg_dsn(url), timeout=30, statement_cache_size=0)
 
     client = None if a.offline else httpx.Client(timeout=30, headers={"User-Agent": USER_AGENT})
+    dem = make_dem(a, client)
     try:
         cache = await load_cache(conn) if conn else {}
         cache |= _read_cache_file(a.elevation_cache_file)
@@ -582,6 +624,7 @@ async def run(a: argparse.Namespace) -> int:
             limiter=RateLimiter(a.points_per_minute, a.points_per_hour),
             budget=a.budget,
             cache=cache,
+            dem=dem,
         )
         print(f"{len(cache)} cached elevation cells", flush=True)
         scored: list[Scored] = []
@@ -617,6 +660,8 @@ async def run(a: argparse.Namespace) -> int:
             write_geojson(a.geojson, scored)
         print(summarize(scored))
     finally:
+        if dem:
+            dem.close()
         if client:
             client.close()
         if conn:

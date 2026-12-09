@@ -237,11 +237,70 @@ def _grid(transport, budget=10_000, cache=None):
     )
 
 
-def test_cells_snap_to_the_3_arcsecond_grid():
+def test_cells_snap_to_the_1_arcsecond_grid():
     a = imp.cell_of((15.09, 32.37))
-    assert imp.cell_of((15.09 + 0.0002, 32.37 - 0.0002)) == a  # ~20 m away, same cell
+    assert imp.cell_of((15.09 + 0.0001, 32.37 - 0.0001)) == a  # ~11 m away, same cell
+    assert imp.cell_of((15.09, 32.37 + 0.0003)) != a  # ~33 m away: the next cell
     lon, lat = imp.cell_center(a)
-    assert abs(lon - 15.09) <= 1 / 2400 and abs(lat - 32.37) <= 1 / 2400
+    assert abs(lon - 15.09) <= 1 / 7200 and abs(lat - 32.37) <= 1 / 7200
+
+
+class FakeDem:
+    """Stands in for Glo30 in offline tests: heights from a function, every call logged."""
+
+    def __init__(self, elevation_of=bowl):
+        self.elevation_of, self.calls = elevation_of, []
+
+    def heights(self, points):
+        self.calls.append(len(points))
+        return [round(self.elevation_of(lon, lat), 2) for lon, lat in points]
+
+
+def test_grid_reads_glo30_without_budget_or_open_meteo():
+    transport, calls = open_meteo()
+    dem = FakeDem()
+    grid = imp.ElevationGrid(
+        client=httpx.Client(transport=transport), limiter=None, budget=0, dem=dem
+    )
+    cells = [(116532 + i, 54324) for i in range(250)]
+    grid.ensure(cells + cells[:10])
+    grid.ensure(cells)  # cached
+    assert dem.calls == [250] and calls == [] and grid.sent == 0 and len(grid.new) == 250
+    assert grid.exhausted is None
+
+
+def test_score_pieces_on_glo30_finds_the_dip():
+    pieces = split_ways(parse_overpass(FIXTURE))
+    grid = imp.ElevationGrid(client=None, limiter=None, budget=0, dem=FakeDem())
+    scored = imp.score_pieces(pieces, grid)
+    assert all(s.metrics for s in scored)
+    near = max(scored, key=lambda s: s.metrics.basin_score)
+    assert NODES[2] in (near.piece.coords[0], near.piece.coords[-1])
+    assert near.metrics.depression_depth > 3
+
+
+def test_cache_file_keeps_its_grid(tmp_path, capsys):
+    path = tmp_path / "cache.json"
+    imp._write_cache_file(path, {(1, 2): 3.25})
+    assert imp._read_cache_file(path) == {(1, 2): 3.25}
+    path.write_text(json.dumps({"1,2": 3.0}))  # an old 3-arc-second cache file
+    assert imp._read_cache_file(path) == {}
+    assert "another DEM grid" in capsys.readouterr().out
+
+
+def test_make_dem_falls_back_to_open_meteo(monkeypatch):
+    args = imp.parse_args([])
+    assert args.dem == "glo30"
+    assert imp.make_dem(args, None) is None  # offline
+    args.dem = "open-meteo"
+    assert imp.make_dem(args, httpx.Client()) is None
+
+    def no_rasterio(*a, **kw):
+        raise ImportError("rasterio")
+
+    monkeypatch.setattr(imp, "Glo30", no_rasterio)
+    args.dem = "glo30"
+    assert imp.make_dem(args, httpx.Client()) is None
 
 
 def test_grid_dedupes_and_chunks_requests():
@@ -351,6 +410,8 @@ def test_dry_run_end_to_end(tmp_path, monkeypatch, capsys):
             str(cache),
             "--points-per-minute",
             "600",
+            "--dem",
+            "open-meteo",
         ]
     )
     assert imp.asyncio.run(imp.run(args)) == 0
