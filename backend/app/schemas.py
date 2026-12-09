@@ -35,10 +35,29 @@ class ReportCreate(BaseModel):
     severity_level: Literal[1, 2, 3] = Field(
         description="1 shallow/splashing, 2 curb-high/sedan risk, 3 impassable/stalled"
     )
+    segment_id: int | None = Field(
+        default=None,
+        description="Road the driver is confirming (an AI-flagged road): linked when it is "
+        "within the snap distance of the pin, otherwise the nearest road is used",
+    )
 
 
 class ReportVerify(BaseModel):
-    action: Literal["confirm", "deny"]
+    """confirm: still flooded. dry: the water is gone. deny: it was never flooded."""
+
+    action: Literal["confirm", "dry", "deny"]
+
+
+class SegmentFeedback(BaseModel):
+    """A driver's answer on an AI-flagged road with no report: dry now, or a wrong alert."""
+
+    action: Literal["dry", "deny"]
+
+
+class SegmentFeedbackOut(BaseModel):
+    feedback_id: uuid.UUID
+    segment_id: int
+    action: str
 
 
 class ReportOut(BaseModel):

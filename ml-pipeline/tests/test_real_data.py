@@ -342,6 +342,20 @@ def test_report_and_segment_queries_against_postgis():
         )
         report(15.0405, ids[4], source="ai_prediction")  # model output: neither kind
 
+        def driver_says_dry(segment_id, hours_after_storm):
+            return conn.execute(
+                text(
+                    "INSERT INTO driver_ai_feedback (segment_id, action, created_at) "
+                    "VALUES (:s, 'dry', :t) RETURNING feedback_id::text"
+                ),
+                {"s": segment_id, "t": STORM + timedelta(hours=hours_after_storm)},
+            ).scalar_one()
+
+        agreed = {driver_says_dry(ids[4], 1), driver_says_dry(ids[4], 3)}  # two agree: used
+        driver_says_dry(ids[1], 1)  # alone: not used
+        driver_says_dry(ids[0], 1)  # two, but a crowd report saw water there: not used
+        driver_says_dry(ids[0], 2)
+
         t = query_real_tables(conn)
         assert set(t.reports["report_id"]) >= {str(kept), str(snapped)}
         assert len(t.reports) == 3
@@ -351,7 +365,8 @@ def test_report_and_segment_queries_against_postgis():
         assert t.reports["evidence_confidence"].min() >= 60
         cand = dict(zip(t.segments.segment_id, t.segments.negative_candidate, strict=True))
         assert cand == {ids[0]: False, ids[1]: False, ids[2]: False, ids[3]: False, ids[4]: True}
-        assert len(t.verifications) == 1 and not t.verifications.actual_verified_state[0]
+        assert len(t.verifications) == 3 and not t.verifications.actual_verified_state.any()
+        assert agreed <= set(t.verifications.verification_id)
     finally:
         trans.rollback()
         conn.close()

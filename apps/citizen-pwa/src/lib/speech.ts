@@ -1,10 +1,15 @@
 /** Hands-free alerts via the browser's built-in Web Speech API (free, works offline). */
+import { getLang } from './i18n'
 
 export const speechSupported = () => typeof window !== 'undefined' && 'speechSynthesis' in window
 
 export function speak(text: string): void {
   if (!speechSupported()) return
   const u = new SpeechSynthesisUtterance(text)
+  u.lang = getLang() === 'ar' ? 'ar' : 'en-US'
+  // Some browsers ignore lang without a matching voice: pick one when installed.
+  const voice = window.speechSynthesis.getVoices().find((v) => v.lang.toLowerCase().startsWith(getLang()))
+  if (voice) u.voice = voice
   u.rate = 1
   u.volume = 1
   window.speechSynthesis.cancel()

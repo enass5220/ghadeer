@@ -119,6 +119,41 @@ async def risky_segment_features(session: AsyncSession, raining: bool) -> Featur
     )
 
 
+# Drivers' AI risk layer: roads from this risk (forecast or live), the field-check floor.
+AI_RISK_FROM = FIELD_CHECK_FROM
+AI_RISK_LIMIT = 500
+
+
+async def ai_risk_features(session: AsyncSession, raining: bool) -> FeatureCollection:
+    """The AI's flood risk for drivers, one line per road from AI_RISK_FROM, worst first:
+    forecast_risk (next 24 h, while its worst hour is ahead or just passed), now_risk (the
+    live score, only while it rains) and confirmed: a driver, Mawasim or an operator reports
+    water on the road right now (not just an unconfirmed machine signal)."""
+    forecast = f"CASE WHEN {FORECAST_VALID} THEN forecast_flood_probability ELSE 0 END"
+    now = "ai_flood_probability" if raining else "0"
+    rows = await session.execute(
+        text(
+            f"""
+            SELECT ST_AsGeoJSON(geom)::json AS geometry, 'ai_risk' AS hazard_type,
+                   segment_id, road_name,
+                   ({forecast})::float AS forecast_risk, forecast_peak_at,
+                   ({now})::float AS now_risk,
+                   EXISTS (
+                       SELECT 1 FROM flood_reports r
+                       WHERE r.is_active AND r.segment_id = road_segments.segment_id
+                         AND NOT ({UNCONFIRMED_MACHINE_REPORT})
+                   ) AS confirmed
+            FROM road_segments
+            WHERE GREATEST({forecast}, {now}) >= :from
+            ORDER BY GREATEST({forecast}, {now}) DESC
+            LIMIT :limit
+            """
+        ),
+        {"from": AI_RISK_FROM, "limit": AI_RISK_LIMIT, **FORECAST_PARAMS},
+    )
+    return rows_to_feature_collection(rows.mappings())
+
+
 async def field_check_segments(session: AsyncSession, raining: bool) -> FeatureCollection:
     """The operator's field-check list: roads most likely to flood now or in the next 24 h.
 

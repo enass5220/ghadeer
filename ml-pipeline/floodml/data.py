@@ -27,7 +27,8 @@ LEFT JOIN LATERAL (
 ) w ON TRUE"""
 
 # Operator ground truth: each verification with its segment's terrain, the rain the operator
-# logged, and the location used to backfill the rest of the weather.
+# logged, and the location used to backfill the rest of the weather. Drivers' agreed "dry"
+# answers on AI-flagged roads join them as "not flooded" rows.
 VERIFICATIONS_SQL = f"""
 SELECT v.verification_id::text AS verification_id, v.segment_id, v.verified_at,
        v.verified_at AS event_at,
@@ -41,7 +42,35 @@ FROM ai_field_verifications v
 JOIN road_segments s USING (segment_id)
 {_STORED_WEATHER.format(t="v.verified_at")}
 WHERE v.ready_for_training
-ORDER BY v.verified_at
+UNION ALL
+-- Drivers saying an AI-flagged road was dry or a wrong alert (migration 012), as "not
+-- flooded" rows, when another driver said the same within 6 hours and nobody (driver,
+-- Mawasim or operator) reported or confirmed water on that road in that time.
+SELECT f.feedback_id::text, f.segment_id, f.created_at, f.created_at,
+       f.precipitation_1h_mm::float, f.precipitation_24h_mm::float, FALSE,
+       ST_Y(ST_Centroid(s.geom)), ST_X(ST_Centroid(s.geom)),
+       {_SEGMENT_TERRAIN},
+       w.soil_moisture_m3m3
+FROM driver_ai_feedback f
+JOIN road_segments s USING (segment_id)
+{_STORED_WEATHER.format(t="f.created_at")}
+WHERE EXISTS (
+          SELECT 1 FROM driver_ai_feedback o
+          WHERE o.segment_id = f.segment_id AND o.feedback_id <> f.feedback_id
+            AND o.created_at BETWEEN f.created_at - interval '6 hours'
+                                 AND f.created_at + interval '6 hours')
+  AND NOT EXISTS (
+          SELECT 1 FROM flood_reports r
+          WHERE r.segment_id = f.segment_id
+            AND r.source_type IN ('crowd_report', 'external_feed')
+            AND r.created_at BETWEEN f.created_at - interval '6 hours'
+                                 AND f.created_at + interval '6 hours')
+  AND NOT EXISTS (
+          SELECT 1 FROM ai_field_verifications v
+          WHERE v.segment_id = f.segment_id AND v.actual_verified_state
+            AND v.verified_at BETWEEN f.created_at - interval '6 hours'
+                                  AND f.created_at + interval '6 hours')
+ORDER BY verified_at
 """
 
 # How much the crowd trusted a report, on the 0-100 confidence scale, before time decay:

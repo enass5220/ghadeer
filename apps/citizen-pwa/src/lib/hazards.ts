@@ -1,26 +1,47 @@
-import { type Hazard, type Severity, type SourceType, type Tier, isReport } from './api'
+import { type AiRiskProps, type Hazard, type Severity, type SourceType, isReport } from './api'
 import { type LngLat, angleDiff, bearingDeg, haversineM, nearestPointOnLine } from './geo'
+import { type StringKey, t } from './i18n'
 
-export const TIERS: { tier: Tier; label: string; short: string }[] = [
-  { tier: 1, label: 'Low Sedan', short: 'Sedan' },
-  { tier: 2, label: 'Crossover/SUV', short: 'SUV' },
-  { tier: 3, label: 'Truck/4x4', short: 'Truck' },
-]
-
-export const SEVERITY: Record<Severity, { label: string; advice: string; spoken: string; color: string }> = {
-  1: { label: 'Shallow / Splashing', advice: 'Pass slowly', spoken: 'Shallow', color: '#eab308' },
-  2: { label: 'Curb-High / Deep', advice: 'Sedans at risk', spoken: 'Deep', color: '#f97316' },
-  3: { label: 'Impassable / Stalled Cars', advice: 'Turn around', spoken: 'Impassable', color: '#dc2626' },
+export const SEVERITY: Record<Severity, { label: StringKey; advice: StringKey; spoken: StringKey; color: string }> = {
+  1: { label: 'sev1', advice: 'sev1Advice', spoken: 'sev1Spoken', color: '#eab308' },
+  2: { label: 'sev2', advice: 'sev2Advice', spoken: 'sev2Spoken', color: '#f97316' },
+  3: { label: 'sev3', advice: 'sev3Advice', spoken: 'sev3Spoken', color: '#dc2626' },
 }
 
 export const UNCONFIRMED_COLOR = '#a855f7'
 
-export const SOURCE_LABEL: Record<SourceType, string> = {
-  crowd_report: 'Crowd',
-  traffic_anomaly: 'Traffic Anomaly',
-  ai_prediction: 'AI Forecast',
-  historical_basin: 'Chronic Basin',
-  external_feed: 'Mawasim',
+export const SOURCE_LABEL: Record<SourceType, StringKey> = {
+  crowd_report: 'srcCrowd',
+  traffic_anomaly: 'srcTraffic',
+  ai_prediction: 'srcAi',
+  historical_basin: 'srcBasin',
+  external_feed: 'srcMawasim',
+}
+
+/** The map's color filter: drivers choose which of these show. */
+export type ColorKey = 'yellow' | 'orange' | 'red' | 'purple'
+export const COLORS: { key: ColorKey; color: string; label: StringKey }[] = [
+  { key: 'yellow', color: SEVERITY[1].color, label: 'colorYellow' },
+  { key: 'orange', color: SEVERITY[2].color, label: 'colorOrange' },
+  { key: 'red', color: SEVERITY[3].color, label: 'colorRed' },
+  { key: 'purple', color: UNCONFIRMED_COLOR, label: 'colorPurple' },
+]
+const BY_SEVERITY: Record<Severity, ColorKey> = { 1: 'yellow', 2: 'orange', 3: 'red' }
+
+/** AI risk at or above this is high (red); the drivers' warning feed starts here too. */
+export const AI_HIGH = 0.7
+export const AI_MEDIUM = 0.4
+
+export const aiRiskOf = (p: AiRiskProps) => Math.max(p.forecast_risk, p.now_risk)
+
+/** The color a hazard or AI risk road is drawn in, and filtered by. */
+export function colorOf(p: Hazard['properties'] | AiRiskProps): ColorKey {
+  if (p.hazard_type === 'report') return isUnconfirmed(p) ? 'purple' : BY_SEVERITY[p.severity_level]
+  if (p.hazard_type === 'ai_risk') {
+    const r = aiRiskOf(p)
+    return r >= AI_HIGH ? 'red' : r >= AI_MEDIUM ? 'orange' : 'yellow'
+  }
+  return p.risk_reason === 'forecast' ? 'purple' : 'red'
 }
 
 /**
@@ -33,15 +54,18 @@ export const isUnconfirmed = (p: { source_type: SourceType; confirmations_count:
 /** An AI forecast of possible flooding: no water seen yet. */
 export const isForecast = (h: Hazard) => !isReport(h) && h.properties.risk_reason === 'forecast'
 
+/** Every driver is treated as a sedan, the lowest vehicle tier. */
+export const SEDAN = 1
+
 /**
- * True when the hazard exceeds what this vehicle can safely drive through.
+ * True when the hazard is more than a sedan can safely drive through.
  * vehicle_clearance_min is the lowest tier that can pass; severity 3 stops everyone.
- * Risky segments have no measured depth, so they count as unsafe for every tier.
+ * Risky segments have no measured depth, so they always count as unsafe.
  */
-export function isUnsafeFor(h: Hazard, tier: Tier): boolean {
+export function isUnsafe(h: Hazard): boolean {
   if (!isReport(h)) return true
   const p = h.properties
-  return p.severity_level === 3 || p.vehicle_clearance_min > tier
+  return p.severity_level === 3 || p.vehicle_clearance_min > SEDAN
 }
 
 export function hazardId(h: Hazard): string {
@@ -80,14 +104,13 @@ export function nextWarning(
   hazards: Hazard[],
   from: LngLat,
   headingDeg: number | null,
-  tier: Tier,
   warned: ReadonlySet<string>,
   radiusM = 400,
 ): Warning | null {
   let best: Warning | null = null
   for (const h of hazards) {
     const id = hazardId(h)
-    if (warned.has(id) || !isUnsafeFor(h, tier)) continue
+    if (warned.has(id) || !isUnsafe(h)) continue
     const target = hazardPoint(h, from)
     const d = haversineM(from, target)
     if (d > radiusM || !isAhead(from, target, headingDeg, d)) continue
@@ -102,10 +125,19 @@ export const spokenDistance = (m: number) => Math.max(50, Math.round(m / 50) * 5
 export function warningText(w: Warning): string {
   const d = spokenDistance(w.distanceM)
   if (isReport(w.hazard)) {
-    const kind = SEVERITY[w.hazard.properties.severity_level].spoken
-    return `Warning: ${kind} flood hazard reported ${d} meters ahead. Use caution or reroute.`
+    return t('warnReport', { kind: t(SEVERITY[w.hazard.properties.severity_level].spoken), d })
   }
-  const road = w.hazard.properties.road_name ? ` on ${w.hazard.properties.road_name}` : ''
-  if (isForecast(w.hazard)) return `Caution: possible flooding forecast${road} ${d} meters ahead.`
-  return `Warning: flood-prone road${road} ${d} meters ahead. Use caution or reroute.`
+  const road = onRoad(w.hazard.properties.road_name)
+  return t(isForecast(w.hazard) ? 'warnForecast' : 'warnRoad', { road, d })
+}
+
+export const onRoad = (name: string | null) => (name ? t('onRoad', { road: name }) : '')
+
+export const aiRiskId = (segmentId: number) => `ai-${segmentId}`
+
+/** Short "x min ago" text. */
+export function ago(iso: string): string {
+  const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
+  if (m < 60) return t('minAgo', { n: m })
+  return m < 48 * 60 ? t('hAgo', { n: Math.round(m / 60) }) : t('dAgo', { n: Math.round(m / 1440) })
 }

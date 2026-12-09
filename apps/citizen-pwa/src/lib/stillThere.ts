@@ -1,4 +1,5 @@
 import { type Map as MLMap, Marker } from 'maplibre-gl'
+import { t } from './i18n'
 
 /**
  * "Still there": how sure we are that a flood spot is still flooded, 0-100 (the report's
@@ -18,9 +19,9 @@ export function stillThereOpacity(confidence: number): number {
 
 /** One line for drivers and operators about how fresh a spot is. */
 export function stillThereNote(confidence: number): string {
-  if (confidence >= 60) return 'Likely still flooded.'
-  if (confidence > STILL_THERE_FLOOR + 1) return 'Probably still flooded: nobody has confirmed it lately.'
-  return 'Not confirmed for days. Water here rarely drains, so it stays on the map until someone says it is gone.'
+  if (confidence >= 60) return t('stillLikely')
+  if (confidence > STILL_THERE_FLOOR + 1) return t('stillProbably')
+  return t('stillOld')
 }
 
 export function stillThereColor(confidence: number): string {
@@ -78,8 +79,8 @@ export class StillThereBadges {
       m.el.textContent = `${pct}%`
       m.el.style.background = stillThereColor(b.confidence)
       m.el.style.opacity = String(stillThereOpacity(b.confidence))
-      m.el.title = `Still there: ${pct}%`
-      m.el.setAttribute('aria-label', `Flood spot, still there ${pct}%`)
+      m.el.title = t('stillThereBadge', { pct })
+      m.el.setAttribute('aria-label', t('stillThereBadge', { pct }))
     }
   }
 

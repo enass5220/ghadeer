@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { type LngLat, bearingDeg, haversineM } from '../lib/geo'
+import type { StringKey } from '../lib/i18n'
 
 export interface GeoState {
   position: LngLat | null
@@ -8,7 +9,8 @@ export interface GeoState {
   /** degrees from north; null when stopped or unknown */
   heading: number | null
   accuracyM: number | null
-  error: string | null
+  /** Why there is no fix, as a string key (shown in the driver's language). */
+  error: StringKey | null
 }
 
 const MOVING_MS = 1 // m/s, ~3.6 km/h
@@ -28,7 +30,7 @@ export function useGeolocation(): GeoState {
 
   useEffect(() => {
     if (!('geolocation' in navigator)) {
-      setState((s) => ({ ...s, error: 'This device has no GPS access' }))
+      setState((s) => ({ ...s, error: 'gpsNone' }))
       return
     }
     const id = navigator.geolocation.watchPosition(
@@ -58,9 +60,7 @@ export function useGeolocation(): GeoState {
         setState((s) => ({
           ...s,
           error:
-            err.code === err.PERMISSION_DENIED
-              ? 'Location is off: allow it for hazard warnings'
-              : 'Waiting for GPS…',
+            err.code === err.PERMISSION_DENIED ? 'gpsOff' : 'gpsWaiting',
         })),
       { enableHighAccuracy: true, maximumAge: 3000, timeout: 20000 },
     )

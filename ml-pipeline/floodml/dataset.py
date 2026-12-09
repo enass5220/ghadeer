@@ -1,7 +1,8 @@
 """Assemble the training table from real Misrata data and/or synthetic bootstrap rows.
 
 Real rows (sample_weight = REAL_WEIGHT, 5.0 by default):
-  * source "verified":      operator field verifications, flooded or clear.
+  * source "verified":      operator field verifications, flooded or clear, and roads the
+                            AI flagged that two drivers agreed were dry (data.VERIFICATIONS_SQL).
   * source "crowd_report":  trusted citizen flood reports, label 1 (see data.REPORTS_SQL).
   * source "known_spot":    known flood spots (migration 011) on roads no row above records
                             flooded, label 1, at the last time water was seen there: places

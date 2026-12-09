@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect } from 'react'
+import { t } from '../lib/i18n'
 
 interface Props {
   title: string
@@ -27,7 +28,7 @@ export default function BottomSheet({ title, onClose, children, modeless }: Prop
       <div className="mx-auto mb-3 h-1.5 w-12 rounded-full bg-slate-300" />
       <div className="mb-4 flex items-center justify-between">
         <h2 className="text-lg font-bold text-slate-900">{title}</h2>
-        <button onClick={onClose} className="-mr-2 p-2 text-2xl leading-none text-slate-500" aria-label="Close">
+        <button onClick={onClose} className="-me-2 p-2 text-2xl leading-none text-slate-500" aria-label={t('close')}>
           ×
         </button>
       </div>

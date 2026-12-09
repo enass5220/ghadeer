@@ -32,7 +32,8 @@ def clearance_for_severity(severity: int) -> int:
 
 @router.post("", response_model=ReportOut, status_code=201)
 async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_session)):
-    """Drop a flood pin; it links to the nearest road segment within the snap distance."""
+    """Drop a flood pin; it links to the nearest road segment within the snap distance, or
+    to body.segment_id (the AI-flagged road a driver confirms) when that is within it."""
     row = (
         (
             await session.execute(
@@ -43,7 +44,8 @@ async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_
                     SELECT s.segment_id
                     FROM road_segments s, pt
                     WHERE ST_DWithin(s.geom::geography, pt.g::geography, :snap)
-                    ORDER BY s.geom::geography <-> pt.g::geography
+                    ORDER BY (s.segment_id = :segment_id) IS TRUE DESC,
+                             s.geom::geography <-> pt.g::geography
                     LIMIT 1
                 )
                 INSERT INTO flood_reports (segment_id, geom, severity_level,
@@ -58,6 +60,7 @@ async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_
                     "lng": body.lng,
                     "lat": body.lat,
                     "snap": get_settings().snap_distance_m,
+                    "segment_id": body.segment_id,
                     "severity": body.severity_level,
                     "clearance": clearance_for_severity(body.severity_level),
                     "confidence": INITIAL_CONFIDENCE,
@@ -78,10 +81,13 @@ async def verify_report(
     """Quick crowd confirmation from a passing driver.
 
     confirm: "still flooded": confidence + 15 (max 100), last_confirmed_at = now.
-    deny:    "cleared": confidence - 25 (min 0); the spot leaves the map when it falls below
-             15. Time alone never retires a spot (it only fades to 20%), so drivers' "cleared"
-             votes, an operator, or Mawasim's "road reopened" are what take it off. A retired
-             spot stays a known flood spot on its road (migration 010).
+    dry:     "the water is gone": confidence - 25 (min 0); the spot leaves the map when it
+             falls below 15. Time alone never retires a spot (it only fades to 20%), so
+             drivers' "dry" votes, an operator, or Mawasim's "road reopened" are what take it
+             off. A retired spot stays a known flood spot on its road (migration 010).
+    deny:    "it was never flooded": as dry, and it counts as a denial (denials_count), which
+             the ML pipeline reads as evidence the report was wrong. A dry vote does not:
+             water that drained away still flooded the road.
     """
     if body.action == "confirm":
         sql = """
@@ -96,7 +102,7 @@ async def verify_report(
         sql = """
             UPDATE flood_reports SET
                 confidence_score = GREATEST(0, confidence_score - :penalty),
-                denials_count = denials_count + 1,
+                denials_count = denials_count + CASE WHEN :deny THEN 1 ELSE 0 END,
                 is_active = GREATEST(0, confidence_score - :penalty) >= :floor,
                 confidence_updated_at = NOW()
             WHERE report_id = :id AND is_active
@@ -106,6 +112,7 @@ async def verify_report(
         "boost": CONFIRM_BOOST,
         "penalty": DENY_PENALTY,
         "floor": DEACTIVATE_BELOW,
+        "deny": body.action == "deny",
     }
     row = (
         (await session.execute(text(sql + f" RETURNING {REPORT_COLUMNS}"), params))

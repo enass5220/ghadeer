@@ -7,22 +7,29 @@ import {
   NavigationControl,
 } from 'maplibre-gl'
 import { type RefObject, useEffect, useRef } from 'react'
-import type { Hazard, KnownSpots, Tier } from '../lib/api'
+import type { AiRisk, Hazard, KnownSpots } from '../lib/api'
 import type { LngLat } from '../lib/geo'
 import {
-  SEVERITY,
+  COLORS,
+  type ColorKey,
   UNCONFIRMED_COLOR,
+  aiRiskId,
+  colorOf,
   hazardId,
   isForecast,
   isUnconfirmed,
-  isUnsafeFor,
+  isUnsafe,
 } from '../lib/hazards'
+import { t } from '../lib/i18n'
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
 import { type Badge, StillThereBadges, stillThereOpacity } from '../lib/stillThere'
 
 interface Props {
   hazards: Hazard[]
-  tier: Tier
+  /** The AI's forecast and live risk per road, drawn as light lines (dashed until confirmed). */
+  aiRisk: AiRisk[]
+  /** Only these colors are drawn. */
+  colors: ReadonlySet<ColorKey>
   position: LngLat | null
   /** When set, a draggable report pin is shown at this location. */
   reportPin: LngLat | null
@@ -33,15 +40,26 @@ interface Props {
   centerRef?: RefObject<(() => LngLat) | null>
   /** Past flood spots shown as faint reference rings; null hides the layer. */
   knownSpots?: KnownSpots | null
+  /** Fly here when the token changes (e.g. "show on map" from an alert). */
+  focus?: { at: LngLat; token: number } | null
 }
 
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
+const HEX: Record<ColorKey, string> = Object.fromEntries(COLORS.map((c) => [c.key, c.color])) as Record<ColorKey, string>
+
 /** Flatten styling decisions into feature properties so the paint expressions stay simple. */
-function styled(hazards: Hazard[], tier: Tier): FeatureCollection {
+function styled(hazards: Hazard[], aiRisk: AiRisk[], colors: ReadonlySet<ColorKey>): FeatureCollection {
+  // A road in the AI layer is drawn there once, not again as a hazard segment.
+  const inAi = new Set(aiRisk.map((a) => a.properties.segment_id))
+  const shown = hazards.filter(
+    (h) =>
+      colors.has(colorOf(h.properties)) &&
+      !(h.properties.hazard_type === 'segment_risk' && inAi.has(h.properties.segment_id)),
+  )
   return {
     type: 'FeatureCollection',
-    features: hazards.map((h) => {
+    features: shown.map((h) => {
       const report = h.properties.hazard_type === 'report' ? h.properties : null
       const unconfirmed = report ? isUnconfirmed(report) : isForecast(h)
       return {
@@ -49,14 +67,26 @@ function styled(hazards: Hazard[], tier: Tier): FeatureCollection {
         properties: {
           ...h.properties,
           hid: hazardId(h),
-          unsafe: isUnsafeFor(h, tier),
+          unsafe: isUnsafe(h),
           unconfirmed,
-          color: unconfirmed ? UNCONFIRMED_COLOR : report ? SEVERITY[report.severity_level].color : '#dc2626',
+          color: HEX[colorOf(h.properties)],
           // a spot nobody has confirmed lately dims, but stays until someone clears it
           fade: report && !unconfirmed ? stillThereOpacity(report.confidence_score) : 1,
         },
       }
     }),
+  }
+}
+
+function styledAi(aiRisk: AiRisk[], colors: ReadonlySet<ColorKey>): FeatureCollection {
+  return {
+    type: 'FeatureCollection',
+    features: aiRisk
+      .filter((a) => colors.has(colorOf(a.properties)))
+      .map((a) => ({
+        ...a,
+        properties: { ...a.properties, hid: aiRiskId(a.properties.segment_id), color: HEX[colorOf(a.properties)] },
+      })),
   }
 }
 
@@ -71,7 +101,8 @@ function badges(hazards: Hazard[]): Badge[] {
 
 export default function MapView({
   hazards,
-  tier,
+  aiRisk,
+  colors,
   position,
   reportPin,
   onReportPinMove,
@@ -79,6 +110,7 @@ export default function MapView({
   followToken,
   centerRef,
   knownSpots = null,
+  focus = null,
 }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<MLMap | null>(null)
@@ -90,6 +122,7 @@ export default function MapView({
   const onPinMoveRef = useRef(onReportPinMove)
   onPinMoveRef.current = onReportPinMove
   const latestData = useRef<FeatureCollection>(EMPTY)
+  const latestAi = useRef<FeatureCollection>(EMPTY)
   const latestBadges = useRef<Badge[]>([])
   const badgeLayer = useRef<StillThereBadges | null>(null)
   const latestKnown = useRef<FeatureCollection>(EMPTY)
@@ -110,6 +143,7 @@ export default function MapView({
       m.addSource('hazards', { type: 'geojson', data: latestData.current })
       m.addSource('me', { type: 'geojson', data: EMPTY })
       m.addSource('known', { type: 'geojson', data: latestKnown.current })
+      m.addSource('ai', { type: 'geojson', data: latestAi.current })
 
       // Past flood spots (optional): faint teal rings under everything else, for reference only.
       m.addLayer({
@@ -133,8 +167,25 @@ export default function MapView({
         source: 'hazards',
         filter: ['==', ['get', 'hazard_type'], 'segment_risk'],
         layout: { 'line-cap': 'round', 'line-join': 'round' },
-        // AI forecasts (possible flooding, nothing seen yet) are purple like other unconfirmed signals.
-        paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.55, 'line-dasharray': [1.5, 1] },
+        // Light enough that the road and its name stay readable underneath.
+        paint: { 'line-color': ['get', 'color'], 'line-width': 7, 'line-opacity': 0.4, 'line-dasharray': [1.5, 1] },
+      })
+      // AI risk (forecast and now): yellow / orange / red by risk, dashed until people confirm water.
+      m.addLayer({
+        id: 'ai-risk',
+        type: 'line',
+        source: 'ai',
+        filter: ['!', ['get', 'confirmed']],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-width': 6, 'line-opacity': 0.4, 'line-dasharray': [1.5, 1] },
+      })
+      m.addLayer({
+        id: 'ai-risk-confirmed',
+        type: 'line',
+        source: 'ai',
+        filter: ['get', 'confirmed'],
+        layout: { 'line-cap': 'round', 'line-join': 'round' },
+        paint: { 'line-color': ['get', 'color'], 'line-width': 9, 'line-opacity': 0.55 },
       })
       // Pulsing halo behind unconfirmed (traffic anomaly / AI) pins.
       m.addLayer({
@@ -153,7 +204,8 @@ export default function MapView({
           'circle-color': ['get', 'color'],
           // Hazards beyond the vehicle's clearance are big and solid; passable ones recede.
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['get', 'unsafe'], 6, 4], 16, ['case', ['get', 'unsafe'], 15, 9]],
-          'circle-opacity': ['*', ['get', 'fade'], ['case', ['get', 'unsafe'], 1, 0.45]],
+          // semi-transparent so the road under a pin stays visible; the white ring keeps it findable
+          'circle-opacity': ['*', ['get', 'fade'], ['case', ['get', 'unsafe'], 0.7, 0.4]],
           'circle-stroke-width': ['case', ['get', 'unsafe'], 3, 1.5],
           'circle-stroke-color': ['case', ['get', 'unsafe'], '#ffffff', '#e2e8f0'],
         },
@@ -175,7 +227,7 @@ export default function MapView({
         const hid = e.features?.[0]?.properties?.hid
         if (typeof hid === 'string') onSelectRef.current(hid)
       }
-      for (const layer of ['pins', 'segments']) {
+      for (const layer of ['pins', 'segments', 'ai-risk', 'ai-risk-confirmed']) {
         m.on('click', layer, select)
         m.on('mouseenter', layer, () => (m.getCanvas().style.cursor = 'pointer'))
         m.on('mouseleave', layer, () => (m.getCanvas().style.cursor = ''))
@@ -197,6 +249,7 @@ export default function MapView({
       ready.current = true
       ;(m.getSource('hazards') as GeoJSONSource).setData(latestData.current)
       ;(m.getSource('known') as GeoJSONSource).setData(latestKnown.current)
+      ;(m.getSource('ai') as GeoJSONSource).setData(latestAi.current)
       badgeLayer.current = new StillThereBadges(m, (id) => onSelectRef.current(id))
       badgeLayer.current.set(latestBadges.current)
     })
@@ -211,13 +264,23 @@ export default function MapView({
     }
   }, [])
 
-  // Hazard data
+  // Hazard and AI risk data, filtered to the chosen colors
   useEffect(() => {
-    latestData.current = styled(hazards, tier)
-    latestBadges.current = badges(hazards)
-    if (ready.current) (map.current?.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+    latestData.current = styled(hazards, aiRisk, colors)
+    latestAi.current = styledAi(aiRisk, colors)
+    const shown = new Set(latestData.current.features.map((f) => f.properties?.hid))
+    latestBadges.current = badges(hazards).filter((b) => shown.has(b.id))
+    if (ready.current) {
+      ;(map.current?.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+      ;(map.current?.getSource('ai') as GeoJSONSource).setData(latestAi.current)
+    }
     badgeLayer.current?.set(latestBadges.current)
-  }, [hazards, tier])
+  }, [hazards, aiRisk, colors])
+
+  // "Show on map"
+  useEffect(() => {
+    if (focus) map.current?.easeTo({ center: focus.at, zoom: Math.max(15, map.current.getZoom()) })
+  }, [focus])
 
   // Past flood spots layer
   useEffect(() => {
@@ -267,6 +330,6 @@ export default function MapView({
 
   // Sized with h-full/w-full: maplibre-gl.css sets position: relative on the map element,
   // which would cancel an "absolute inset-0" layout and collapse it to zero height.
-  return <div ref={el} className="h-full w-full" aria-label="Flood hazard map" />
+  return <div ref={el} className="h-full w-full" aria-label={t('mapLabel')} />
 }
 

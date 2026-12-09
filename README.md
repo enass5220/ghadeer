@@ -7,8 +7,9 @@ operator ground truth.
 ```
 database/        PostGIS migration + sample seed data (Supabase-compatible SQL)
 backend/         FastAPI + SQLAlchemy/GeoAlchemy2 (asyncpg) + APScheduler
-apps/citizen-pwa      Driver PWA: hazard map, one-tap reports, confirm/deny, audio geofence alerts,
-                      vehicle-clearance filter, offline tile + hazard cache
+apps/citizen-pwa      Driver PWA (English/Arabic): hazard + AI risk map, color filter, one-tap
+                      reports, confirm/dry/deny, confirmed-flood alerts, audio geofence alerts,
+                      offline tile + hazard cache
 apps/admin-dashboard  Command center: AI risk overlay, live reports, traffic anomaly alerts,
                       field verification (ground-truth) logging
 ml-pipeline/     Feature engineering, XGBoost training, model export
@@ -77,8 +78,10 @@ eight verifications. It is safe to re-run.
 | --- | --- | --- |
 | GET | `/health` | DB + PostGIS check |
 | GET | `/hazards/active?vehicle_tier=1\|2\|3` | Active reports, plus segments with basin risk > 75 or AI probability >= 0.70 while it rains, plus (at any time) segments the 24 h rain forecast scores >= 0.70 (`risk_reason: "forecast"`, "possible flooding"). The tier hides reports that vehicle can pass |
-| POST | `/reports` | `{lat, lng, severity_level}`; links to the nearest segment within 50 m, confidence 75, vehicle tier = severity |
-| POST | `/reports/{id}/verify` | `{action: "confirm" \| "deny"}`: +15 / -25 confidence; closes below 15 |
+| GET | `/hazards/ai-risk` | The AI's risk per road from 0.15: `forecast_risk` (next 24 h), `now_risk` (while raining) and `confirmed` (people report water there now). Read-only; no operator fields |
+| POST | `/reports` | `{lat, lng, severity_level, segment_id?}`; links to the nearest segment within 50 m (`segment_id` wins when it is within 50 m), confidence 75, vehicle tier = severity |
+| POST | `/reports/{id}/verify` | `{action: "confirm" \| "dry" \| "deny"}`: +15 / -25 / -25 confidence; closes below 15. Only `deny` counts as a denial for ML training |
+| POST | `/segments/{id}/feedback` | `{action: "dry" \| "deny"}` on an AI-flagged road with no report; two drivers agreeing within 6 h make a "not flooded" training label |
 | POST | `/telemetry` | Anonymous `{lat, lng, speed_kmh}` ping, matched to the nearest segment |
 | GET | `/segments?bbox=&min_probability=` | GeoJSON road network for the risk overlay |
 | GET | `/admin/overview` | Counters, reports, unconfirmed anomalies, needs-verification queue, the field-check list (top 30 roads by forecast or live risk >= 0.15, not checked in 6 h), the latest rain forecast, weather, model info. Needs `X-Admin-Key` |
@@ -172,11 +175,13 @@ the next 24 h of Open-Meteo forecast (keeping its worst hour in `forecast_flood_
 
 ## Apps
 
-**Citizen PWA**: full-screen map with yellow/orange/red hazard pins and pulsing purple pins for
-unconfirmed traffic anomalies and AI forecasts, a rain banner, a vehicle tier selector (saved in
-localStorage) that dims passable hazards, one-tap reporting with a draggable pin, a
-"Still flooded / Cleared" drawer, spoken 400 m warnings for hazards ahead that exceed your
-vehicle's clearance (mute toggle), anonymous speed pings every 30 s while moving, and offline
+**Citizen PWA** (English and right-to-left Arabic, Arabic by default on Arabic phones):
+full-screen map with semi-transparent yellow/orange/red hazard pins, pulsing purple pins for
+unconfirmed traffic anomalies, and the AI's forecast and live risk as light road lines (dashed
+until people confirm water there), a color filter for which of those show, a rain banner,
+one-tap reporting with a draggable pin, "Flooded / Dry / Never flooded" answers on reports and
+AI roads, a pop-up, voice and (opt-in) browser notification when an AI-flagged road is
+confirmed flooded, spoken 400 m warnings for hazards ahead a sedan cannot pass (mute toggle), anonymous speed pings every 30 s while moving, and offline
 support (service worker caches the app, tiles and hazards; the last hazards and chronic basins
 are kept in localStorage so warnings keep working without signal).
 
@@ -192,7 +197,7 @@ verification form, and the Retrain AI Model button.
 cd backend && ruff check . && pytest      # integration tests need TEST_DATABASE_URL (seeded DB)
 cd ml-pipeline && ruff check . && pytest
 npm run build                             # type-checks and builds both apps
-npm test -w apps/citizen-pwa              # geofence, tier and offline-cache logic
+npm test -w apps/citizen-pwa              # geofence, color and offline-cache logic
 ```
 
 ## External reports: Mawasim

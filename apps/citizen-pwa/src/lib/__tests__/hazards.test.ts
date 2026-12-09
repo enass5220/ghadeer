@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { HazardResponse, ReportHazard, SegmentHazard } from '../api'
 import { bearingDeg, haversineM, nearestPointOnLine } from '../geo'
-import { isAhead, isUnsafeFor, nextWarning, spokenDistance, warningText } from '../hazards'
+import { colorOf, isAhead, isUnsafe, nextWarning, spokenDistance, warningText } from '../hazards'
 import { offlineHazards, toChronicBasins } from '../offlineCache'
 
 const ME: [number, number] = [15.0925, 32.3754]
@@ -41,13 +41,38 @@ const basin: SegmentHazard = {
   },
 }
 
-describe('vehicle tier safety', () => {
-  it('flags hazards above the vehicle clearance, and impassable ones for everyone', () => {
-    expect(isUnsafeFor(report('a', ME, 1), 1)).toBe(false)
-    expect(isUnsafeFor(report('b', ME, 2), 1)).toBe(true)
-    expect(isUnsafeFor(report('b', ME, 2), 2)).toBe(false)
-    expect(isUnsafeFor(report('c', ME, 3), 3)).toBe(true)
-    expect(isUnsafeFor(basin, 3)).toBe(true)
+describe('sedan safety', () => {
+  it('treats every driver as a sedan: deep and impassable water and risky roads are unsafe', () => {
+    expect(isUnsafe(report('a', ME, 1))).toBe(false)
+    expect(isUnsafe(report('b', ME, 2))).toBe(true)
+    expect(isUnsafe(report('c', ME, 3))).toBe(true)
+    expect(isUnsafe(basin)).toBe(true)
+  })
+})
+
+describe('color filter', () => {
+  const ai = (forecast_risk: number, now_risk = 0) => ({
+    hazard_type: 'ai_risk' as const,
+    segment_id: 1,
+    road_name: null,
+    forecast_risk,
+    forecast_peak_at: null,
+    now_risk,
+    confirmed: false,
+  })
+
+  it('colors reports by severity and unconfirmed machine signals purple', () => {
+    expect(colorOf(report('a', ME, 1).properties)).toBe('yellow')
+    expect(colorOf(report('c', ME, 3).properties)).toBe('red')
+    const anomaly = report('t', ME, 2)
+    anomaly.properties = { ...anomaly.properties, source_type: 'traffic_anomaly', confirmations_count: 0 }
+    expect(colorOf(anomaly.properties)).toBe('purple')
+  })
+
+  it('colors AI risk roads by their higher risk, forecast or now', () => {
+    expect(colorOf(ai(0.2))).toBe('yellow')
+    expect(colorOf(ai(0.1, 0.5))).toBe('orange')
+    expect(colorOf(ai(0.75))).toBe('red')
   })
 })
 
@@ -79,18 +104,17 @@ describe('geofence warnings', () => {
   const far = report('far', north(900), 3)
 
   it('warns about the nearest unsafe hazard ahead within 400 m', () => {
-    const w = nextWarning([deep, shallow, behind, far], ME, 0, 1, new Set())
+    const w = nextWarning([deep, shallow, behind, far], ME, 0, new Set())
     expect(w?.id).toBe('deep')
     expect(warningText(w!)).toBe('Warning: Deep flood hazard reported 400 meters ahead. Use caution or reroute.')
   })
 
-  it('skips hazards already warned about and hazards the vehicle can pass', () => {
-    expect(nextWarning([deep, shallow], ME, 0, 1, new Set(['deep']))).toBeNull()
-    expect(nextWarning([deep], ME, 0, 2, new Set())).toBeNull() // SUV clears curb-high water
+  it('skips hazards already warned about and shallow water a sedan can pass', () => {
+    expect(nextWarning([deep, shallow], ME, 0, new Set(['deep']))).toBeNull()
   })
 
   it('warns about chronic basin segments', () => {
-    const w = nextWarning([basin], ME, 0, 3, new Set())
+    const w = nextWarning([basin], ME, 0, new Set())
     expect(w?.id).toBe('segment-9')
     expect(warningText(w!)).toContain('Coastal Highway underpass')
   })
@@ -100,7 +124,7 @@ describe('geofence warnings', () => {
       ...basin,
       properties: { ...basin.properties, segment_id: 10, risk_reason: 'forecast', forecast_flood_probability: 0.8 },
     }
-    const w = nextWarning([forecast], ME, 0, 1, new Set())
+    const w = nextWarning([forecast], ME, 0, new Set())
     expect(w?.id).toBe('segment-10')
     expect(warningText(w!)).toBe('Caution: possible flooding forecast on Coastal Highway underpass 350 meters ahead.')
   })

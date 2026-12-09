@@ -2,7 +2,12 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.queries import known_spot_features, report_features, risky_segment_features
+from app.queries import (
+    ai_risk_features,
+    known_spot_features,
+    report_features,
+    risky_segment_features,
+)
 from app.schemas import FeatureCollection, HazardCollection
 from services.weather import is_raining_now
 
@@ -34,6 +39,16 @@ async def active_hazards(
     reports = await report_features(session, where, params)
     raining = await is_raining_now(session)
     features = reports.features + (await risky_segment_features(session, raining)).features
+    return HazardCollection(features=features, is_raining=raining)
+
+
+@router.get("/ai-risk", response_model=HazardCollection)
+async def ai_risk(session: AsyncSession = Depends(get_session)) -> HazardCollection:
+    """The AI's flood risk per road for the driver map (read-only, public): forecast_risk
+    for the next 24 h, now_risk while it rains, and confirmed when people report water on
+    that road now. The operators' notes and field-check details are not included."""
+    raining = await is_raining_now(session)
+    features = (await ai_risk_features(session, raining)).features
     return HazardCollection(features=features, is_raining=raining)
 
 
