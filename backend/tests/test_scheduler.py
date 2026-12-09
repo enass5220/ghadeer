@@ -1,4 +1,9 @@
-"""Traffic anomaly trigger, exponential time decay, and the weather poll."""
+"""Traffic anomaly trigger, exponential time decay, and the weather poll.
+
+The decay tests that check the weather-span arithmetic use unconfirmed traffic anomalies,
+whose fast rates (0.05 raining, 0.35 dry) make each stretch easy to tell apart. Flood spots
+someone saw decay at the same spans, only far slower and never below the 20% floor.
+"""
 
 import math
 from datetime import UTC, datetime, timedelta
@@ -9,6 +14,7 @@ from sqlalchemy import text
 
 from services import weather
 from services.scheduler import (
+    STILL_THERE_FLOOR,
     decay_exponent,
     decayed_confidence,
     is_traffic_anomaly,
@@ -40,14 +46,38 @@ def test_traffic_anomaly_rule(speed, baseline, pings, has_report, expected):
 
 def test_decay_formula():
     assert decayed_confidence(80, 0, True) == 80
-    assert decayed_confidence(80, 10, True) == pytest.approx(80 * math.exp(-0.5))
-    assert decayed_confidence(80, 10, False) == pytest.approx(80 * math.exp(-3.5))
+    assert decayed_confidence(80, 10, True) == pytest.approx(80 * math.exp(-0.02))
+    assert decayed_confidence(80, 10, False) == pytest.approx(80 * math.exp(-0.1))
+    assert decayed_confidence(80, 10, True, unconfirmed=True) == pytest.approx(80 * math.exp(-0.5))
+    assert decayed_confidence(80, 10, False, unconfirmed=True) == pytest.approx(80 * math.exp(-3.5))
 
 
-def test_decay_dry_expires_within_hours_but_rain_keeps_reports():
-    # A fresh 75-confidence report drops below 15 after ~4.6 h dry, ~32 h in rain.
-    assert decayed_confidence(75, 4, False) > 15 > decayed_confidence(75, 5, False)
-    assert decayed_confidence(75, 30, True) > 15 > decayed_confidence(75, 33, True)
+def test_seen_spots_fade_to_the_floor_and_wait_there():
+    # A fresh 75% report: still above 50% after two dry days, at the floor after ~5.5 days,
+    # and never below it, however long nobody checks.
+    assert decayed_confidence(75, 48, False) > 45
+    assert decayed_confidence(75, 120, False) > STILL_THERE_FLOOR
+    assert decayed_confidence(75, 140, False) == STILL_THERE_FLOOR
+    assert decayed_confidence(75, 24 * 365, False) == STILL_THERE_FLOOR
+    # Rain keeps water: a week of rain barely dims it.
+    assert decayed_confidence(75, 24 * 7, True) > 50
+    # Votes may have left a spot below the floor already: decay never raises it.
+    assert decayed_confidence(17, 100, False) == 17
+
+
+def test_unconfirmed_signals_still_expire_within_hours():
+    # An unconfirmed 75% anomaly drops below 15 after ~4.6 h dry, ~32 h in rain.
+    assert (
+        decayed_confidence(75, 4, False, unconfirmed=True)
+        > 15
+        > decayed_confidence(75, 5, False, unconfirmed=True)
+    )
+    assert (
+        decayed_confidence(75, 30, True, unconfirmed=True)
+        > 15
+        > decayed_confidence(75, 33, True, unconfirmed=True)
+    )
+    assert decayed_confidence(75, 24, False, unconfirmed=True) < 1  # no floor
 
 
 # ---------------------------------------------------------------- DB: anomaly detector
@@ -116,20 +146,26 @@ async def test_anomaly_ignores_normal_traffic(db_session):
 # ---------------------------------------------------------------- DB: time decay
 
 
-async def _report(session, confidence, hours_ago):
+async def _report(session, confidence, hours_ago, unconfirmed=True):
+    """A report last set `hours_ago`: an unconfirmed traffic anomaly, or a crowd report."""
     return (
         await session.execute(
             text(
                 """
                 INSERT INTO flood_reports (segment_id, geom, severity_level, confidence_score,
-                    source_type, last_confirmed_at, confidence_updated_at)
+                    source_type, confirmations_count, last_confirmed_at, confidence_updated_at)
                 VALUES (4, ST_SetSRID(ST_MakePoint(15.0900, 32.3752), 4326), 2, :c,
-                    'crowd_report', NOW() - make_interval(hours => :h),
+                    :src, :n, NOW() - make_interval(hours => :h),
                     NOW() - make_interval(hours => :h))
                 RETURNING report_id
                 """
             ),
-            {"c": confidence, "h": hours_ago},
+            {
+                "c": confidence,
+                "h": hours_ago,
+                "src": "traffic_anomaly" if unconfirmed else "crowd_report",
+                "n": 0 if unconfirmed else 1,
+            },
         )
     ).scalar_one()
 
@@ -145,7 +181,7 @@ async def _state(session, report_id):
     ).one()
 
 
-async def test_decay_expires_old_report_when_dry(db_session):
+async def test_decay_expires_old_unconfirmed_signal_when_dry(db_session):
     old = await _report(db_session, 75.0, hours_ago=6)  # 75 e^-2.1 = 9.2
     fresh = await _report(db_session, 75.0, hours_ago=1)  # 75 e^-0.35 = 52.9
     result = await run_confidence_decay(db_session, is_raining=False)
@@ -161,6 +197,17 @@ async def test_decay_keeps_same_report_while_raining(db_session):
     await run_confidence_decay(db_session, is_raining=True)
     c, active = await _state(db_session, rid)
     assert c == pytest.approx(75 * math.exp(-0.05 * 6), abs=0.05) and active
+
+
+async def test_crowd_spot_stays_on_the_map_at_the_floor(db_session):
+    rid = await _report(db_session, 75.0, hours_ago=6, unconfirmed=False)
+    stale = await _report(db_session, 75.0, hours_ago=24 * 30, unconfirmed=False)
+    result = await run_confidence_decay(db_session, is_raining=False)
+    c, active = await _state(db_session, rid)
+    assert active and c == pytest.approx(75 * math.exp(-0.01 * 6), abs=0.05)
+    c, active = await _state(db_session, stale)
+    assert active and c == STILL_THERE_FLOOR  # a month unchecked: dim, but still there
+    assert result["at_floor"] >= 1
 
 
 async def test_repeated_decay_runs_do_not_compound(db_session):
@@ -211,31 +258,42 @@ def _h(hours: float) -> datetime:
 
 def test_exponent_uses_the_weather_of_each_stretch():
     spans = [RainSpan(_h(0), _h(2), True), RainSpan(_h(2), _h(5), False)]
-    assert decay_exponent(_h(0), _h(5), spans) == pytest.approx(0.05 * 2 + 0.35 * 3)
+    assert decay_exponent(_h(0), _h(5), spans, unconfirmed=True) == pytest.approx(
+        0.05 * 2 + 0.35 * 3
+    )
     # Clipped to [since, now].
-    assert decay_exponent(_h(1), _h(3), spans) == pytest.approx(0.05 * 1 + 0.35 * 1)
+    assert decay_exponent(_h(1), _h(3), spans, unconfirmed=True) == pytest.approx(
+        0.05 * 1 + 0.35 * 1
+    )
 
 
 def test_unknown_time_decays_at_the_rain_rate_not_dry():
     spans = [RainSpan(_h(0), _h(1), False), RainSpan(_h(4), _h(5), False)]
     assert unknown_hours(_h(0), _h(5), spans) == pytest.approx(3)
-    assert decay_exponent(_h(0), _h(5), spans) == pytest.approx(0.35 * 2 + 0.05 * 3)
-    assert decay_exponent(_h(0), _h(5), []) == pytest.approx(0.05 * 5)
-    assert decay_exponent(_h(0), _h(5), [], unknown_raining=False) == pytest.approx(0.35 * 5)
+    assert decay_exponent(_h(0), _h(5), spans, unconfirmed=True) == pytest.approx(
+        0.35 * 2 + 0.05 * 3
+    )
+    assert decay_exponent(_h(0), _h(5), [], unconfirmed=True) == pytest.approx(0.05 * 5)
+    assert decay_exponent(_h(0), _h(5), []) == pytest.approx(0.002 * 5)  # seen spot
+    assert decay_exponent(
+        _h(0), _h(5), [], unknown_raining=False, unconfirmed=True
+    ) == pytest.approx(0.35 * 5)
 
 
 def test_overlapping_spans_are_not_counted_twice():
     spans = [RainSpan(_h(0), _h(2), True), RainSpan(_h(1), _h(3), True)]
     assert unknown_hours(_h(0), _h(3), spans) == 0
-    assert decay_exponent(_h(0), _h(3), spans) == pytest.approx(0.05 * 3)
+    assert decay_exponent(_h(0), _h(3), spans, unconfirmed=True) == pytest.approx(0.05 * 3)
 
 
 def test_overnight_rain_keeps_report_that_old_rule_retired():
     # 8 h asleep while it rained, dry when the server wakes. The old rule decayed the whole
     # gap at today's dry rate: 80 e^-2.8 = 4.9, retired. Rain all night keeps it at ~53.6.
     night = [RainSpan(_h(i), _h(i + 1), True) for i in range(8)]
-    assert decayed_confidence(80, 8, False) < 15
-    assert 80 * math.exp(-decay_exponent(_h(0), _h(8), night)) == pytest.approx(80 * math.exp(-0.4))
+    assert decayed_confidence(80, 8, False, unconfirmed=True) < 15
+    assert 80 * math.exp(-decay_exponent(_h(0), _h(8), night, unconfirmed=True)) == pytest.approx(
+        80 * math.exp(-0.4)
+    )
 
 
 def _history_handler(raining: bool, calls: list | None = None):
@@ -314,7 +372,7 @@ async def test_wake_after_rainy_night_backfills_and_keeps_report(db_session):
     assert active and c == pytest.approx(80 * math.exp(-0.05 * 8), abs=0.5)
 
 
-async def test_wake_after_dry_night_still_retires_report(db_session):
+async def test_wake_after_dry_night_still_retires_unconfirmed_signal(db_session):
     rid = await _report(db_session, 80.0, hours_ago=8)
     now = datetime.now(UTC)
     spans = await rain_history(

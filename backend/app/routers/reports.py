@@ -77,8 +77,11 @@ async def verify_report(
 ):
     """Quick crowd confirmation from a passing driver.
 
-    confirm: confidence + 15 (max 100), last_confirmed_at = now.
-    deny:    confidence - 25 (min 0); the report closes when it falls below 15.
+    confirm: "still flooded": confidence + 15 (max 100), last_confirmed_at = now.
+    deny:    "cleared": confidence - 25 (min 0); the spot leaves the map when it falls below
+             15. Time alone never retires a spot (it only fades to 20%), so drivers' "cleared"
+             votes, an operator, or Mawasim's "road reopened" are what take it off. A retired
+             spot stays a known flood spot on its road (migration 010).
     """
     if body.action == "confirm":
         sql = """

@@ -163,7 +163,7 @@ class AdminOverview(BaseModel):
     )
     recheck_segments: FeatureCollection = Field(
         default_factory=lambda: FeatureCollection(features=[]),
-        description="Roads with operator-confirmed water last confirmed 12+ hours ago",
+        description="Roads with a flood spot on the map nobody has confirmed for 12+ hours",
     )
     needs_verification_segments: FeatureCollection = Field(
         description="AI probability >= 0.70 and no field check in the last 6 hours"

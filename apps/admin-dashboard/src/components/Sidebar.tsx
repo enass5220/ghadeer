@@ -1,6 +1,7 @@
 import { type CSSProperties, type ReactNode, useCallback, useEffect, useState } from 'react'
 import { type FieldCheckProps, type Overview, type RecheckProps, type ReportProps, type SegmentProps, type Segments, type Verification, api } from '../lib/api'
 import { SEVERITY, SOURCE_LABEL, ago, clock, forecastLine, isUnconfirmedMachine, pct, untilLabel } from '../lib/format'
+import { stillThere, stillThereColor, stillThereNote } from '../lib/stillThere'
 
 export type Tab = 'checks' | 'queue' | 'reports' | 'history'
 
@@ -82,7 +83,8 @@ export default function Sidebar(p: Props) {
               <>
                 <h3 className="px-1 pt-1 text-xs font-semibold uppercase tracking-wide text-cyan-300">Still flooded?</h3>
                 <p className="px-1 text-[11px] text-slate-500">
-                  Water you confirmed earlier. It stays on the drivers' map for a few days unless you mark it clear.
+                  Flood spots nobody has confirmed for 12 hours or more. Water here rarely drains, so they stay on the drivers' map until
+                  someone marks them dry. A dry spot is remembered as a known flood spot for future storms.
                 </p>
                 {rechecks.map((f) => (
                   <RecheckCard
@@ -198,7 +200,11 @@ function RecheckCard({ c, onLocate, onQuick }: {
   return (
     <Card accent="border-cyan-400">
       <Row title={c.road_name ?? `Segment ${c.segment_id}`} badge={<Badge cls="bg-cyan-500/20 text-cyan-200">{sev.label}</Badge>} />
-      <p className="text-xs text-slate-400">Confirmed flooded {ago(c.field_verified_at)}</p>
+      <p className="text-xs text-slate-400">
+        Last seen {ago(c.last_seen_at)}
+        {c.field_verified_at ? ` · you confirmed it ${ago(c.field_verified_at)}` : ''} ·{' '}
+        <span style={{ color: stillThereColor(c.still_there) }}>{stillThere(c.still_there)}% still there</span>
+      </p>
       <div className="mt-2 grid grid-cols-2 gap-2">
         <button
           disabled={saving !== null}
@@ -296,10 +302,15 @@ function ReportCard({ r, road, highlighted, onLocate, onVerify, canVerify, onClo
       <div className="mb-1 flex items-center gap-2 text-xs">
         <span className="font-semibold" style={{ color: sev.color }}>{sev.label}</span>
         <span className="text-slate-500">·</span>
-        <span className="text-slate-400">confirmed {ago(r.last_confirmed_at)}</span>
+        <span className="text-slate-400">last seen {ago(r.last_seen_at ?? r.last_confirmed_at)}</span>
       </div>
-      <div className="mb-1 h-1.5 w-full overflow-hidden rounded bg-slate-700" title={`Confidence ${Math.round(r.confidence_score)}%`}>
-        <div className="h-full bg-blue-500" style={{ width: `${r.confidence_score}%` }} />
+      <div className="mb-1 flex items-center gap-2" title={stillThereNote(r.confidence_score)}>
+        <div className="h-1.5 flex-1 overflow-hidden rounded bg-slate-700">
+          <div className="h-full" style={{ width: `${stillThere(r.confidence_score)}%`, background: stillThereColor(r.confidence_score) }} />
+        </div>
+        <span className="text-xs font-semibold" style={{ color: stillThereColor(r.confidence_score) }}>
+          {stillThere(r.confidence_score)}% still there
+        </span>
       </div>
       {r.external_place && (
         <p className="mb-1 text-xs text-slate-300" dir="auto">
@@ -310,7 +321,7 @@ function ReportCard({ r, road, highlighted, onLocate, onVerify, canVerify, onClo
         </p>
       )}
       <p className="text-xs text-slate-400">
-        Confidence {Math.round(r.confidence_score)}% · {r.confirmations_count} confirmed · {r.denials_count} denied
+        {r.confirmations_count} confirmed · {r.denials_count} said gone · {stillThereNote(r.confidence_score)}
       </p>
       <Actions>
         {confirming ? (
@@ -328,14 +339,14 @@ function ReportCard({ r, road, highlighted, onLocate, onVerify, canVerify, onClo
               }}
               className="rounded-md bg-red-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-50"
             >
-              {closing ? 'Closing…' : 'Yes, archive it'}
+              {closing ? 'Saving…' : 'Yes, the water is gone'}
             </button>
             <Secondary onClick={() => setConfirming(false)}>Cancel</Secondary>
           </>
         ) : (
           <>
             <button onClick={() => setConfirming(true)} className="rounded-md bg-slate-700 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-slate-600">
-              Force Close / Archive
+              Mark Dry / Remove
             </button>
             {canVerify && <Secondary onClick={onVerify}>Verify in Field</Secondary>}
             <Secondary onClick={onLocate}>Locate</Secondary>

@@ -13,11 +13,14 @@ export interface ReportHazardProps {
   segment_id: number | null
   severity_level: Severity
   vehicle_clearance_min: Tier
+  /** "Still there" percentage: fades slowly to 20% while nobody confirms it, never to 0. */
   confidence_score: number
   source_type: SourceType
   confirmations_count: number
   denials_count: number
   last_confirmed_at: string
+  /** Latest sighting by a driver, Mawasim or an operator. */
+  last_seen_at?: string | null
 }
 
 /**
@@ -33,7 +36,7 @@ export interface SegmentHazardProps {
   forecast_flood_probability?: number
   /** The forecast hour this road is most at risk (risk_reason 'forecast'). */
   forecast_peak_at?: string | null
-  /** known_flood: an operator has confirmed this road flooded before. */
+  /** known_flood: this road has flooded before (an operator's check, or a past flood spot). */
   risk_reason: 'basin' | 'known_flood' | 'ai' | 'forecast'
   known_flood_count?: number
 }
@@ -86,7 +89,7 @@ export function submitReport([lng, lat]: [number, number], severity: Severity) {
 }
 
 export function verifyReport(reportId: string, action: 'confirm' | 'deny') {
-  return post(`/reports/${reportId}/verify`, { action }).then((r) => json<ReportHazardProps>(r))
+  return post(`/reports/${reportId}/verify`, { action }).then((r) => json<ReportHazardProps & { is_active: boolean }>(r))
 }
 
 /** Anonymous speed ping: position and speed only, no identifiers. Failures are ignored. */

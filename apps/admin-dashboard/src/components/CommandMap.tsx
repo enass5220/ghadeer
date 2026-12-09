@@ -10,12 +10,13 @@ import { useEffect, useMemo, useRef } from 'react'
 import type { Overview, ReportProps, SegmentProps, Segments } from '../lib/api'
 import { FIELD_CHECK_FROM, SEVERITY, isUnconfirmedMachine, validForecast } from '../lib/format'
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
+import { type Badge, StillThereBadges, stillThereOpacity } from '../lib/stillThere'
 
 export type LayerKey = 'reports' | 'anomalies' | 'forecast' | 'ai' | 'basins'
 export type Layers = Record<LayerKey, boolean>
 
 export const LAYER_INFO: { key: LayerKey; label: string; swatch: string }[] = [
-  { key: 'reports', label: 'Confirmed citizen reports', swatch: 'bg-gradient-to-r from-yellow-500 via-orange-500 to-red-600' },
+  { key: 'reports', label: 'Flood spots (% still there)', swatch: 'bg-gradient-to-r from-yellow-500 via-orange-500 to-red-600' },
   { key: 'anomalies', label: 'Unconfirmed traffic anomalies', swatch: 'bg-amber-400 animate-pulse' },
   { key: 'forecast', label: 'AI forecast risk (next 24 h)', swatch: 'bg-gradient-to-r from-yellow-400 via-orange-500 to-fuchsia-600' },
   { key: 'ai', label: 'AI flood risk now (while raining)', swatch: 'bg-gradient-to-r from-green-500 via-yellow-400 to-red-600' },
@@ -57,6 +58,8 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
   const ready = useRef(false)
   const onSelectRef = useRef(onSelect)
   onSelectRef.current = onSelect
+  const badgeLayer = useRef<StillThereBadges | null>(null)
+  const layersRef = useRef(layers)
 
   const data = useMemo(() => {
     const segs = segments?.features ?? []
@@ -88,8 +91,20 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
       anomalyPoints: { type: 'FeatureCollection', features: anomalyPoints } as FeatureCollection,
       pins: {
         type: 'FeatureCollection',
-        features: pins.map((f) => ({ ...f, properties: { ...f.properties, color: SEVERITY[f.properties.severity_level].color } })),
+        features: pins.map((f) => ({
+          ...f,
+          properties: {
+            ...f.properties,
+            color: SEVERITY[f.properties.severity_level].color,
+            fade: stillThereOpacity(f.properties.confidence_score),
+          },
+        })),
       } as FeatureCollection,
+      badges: pins.map((f) => ({
+        id: f.properties.report_id,
+        lngLat: f.geometry.coordinates as [number, number],
+        confidence: f.properties.confidence_score,
+      })) as Badge[],
     }
   }, [overview, segments])
   const latest = useRef(data)
@@ -163,6 +178,9 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         paint: {
           'circle-color': ['get', 'color'],
           'circle-radius': ['+', 5, ['*', 2, ['get', 'severity_level']]],
+          // a spot nobody has confirmed lately dims, but stays until someone clears it
+          'circle-opacity': ['get', 'fade'],
+          'circle-stroke-opacity': ['get', 'fade'],
           'circle-stroke-width': 2,
           'circle-stroke-color': '#ffffff',
         },
@@ -206,6 +224,8 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         }
         raf = requestAnimationFrame(tick)
       }
+      badgeLayer.current = new StillThereBadges(m, (reportId) => onSelectRef.current({ kind: 'report', reportId }))
+      badgeLayer.current.setVisible(layersRef.current.reports)
       ready.current = true
       push(m)
     })
@@ -213,6 +233,8 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     return () => {
       cancelAnimationFrame(raf)
       ready.current = false
+      badgeLayer.current?.clear()
+      badgeLayer.current = null
       m.remove()
     }
   }, [])
@@ -225,6 +247,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     ;(m.getSource('anomaly-lines') as GeoJSONSource).setData(d.anomalyLines)
     ;(m.getSource('anomaly-points') as GeoJSONSource).setData(d.anomalyPoints)
     ;(m.getSource('pins') as GeoJSONSource).setData(d.pins)
+    badgeLayer.current?.set(d.badges)
   }
 
   useEffect(() => {
@@ -232,6 +255,8 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
   }, [data])
 
   useEffect(() => {
+    layersRef.current = layers
+    badgeLayer.current?.setVisible(layers.reports)
     const m = map.current
     if (!m) return
     const apply = () => {

@@ -17,15 +17,20 @@
 2d. sync_mawasim (every 5 min, and at startup): Misrata flood reports from the Mawasim
    citizen site become 'external_feed' flood reports (services/mawasim.py). Once at startup,
    older reports (MAWASIM_BACKFILL_DAYS) are loaded as past, inactive hazards.
-3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
-   raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
-   time decays at the rate of the weather during it, not the weather now. A free host
-   sleeps and stops polling, so after a gap the missing hours come from Open-Meteo's hourly
-   history. Time whose weather is still unknown decays at the slow rain rate: a missing
-   reading must never retire a flood report faster than rain would.
-   Water an operator confirmed on site (field_verified_at) is standing water that can last
-   for days, so it decays at lambda = 0.01 in rain and 0.02 dry: a confirmed report lasts
-   about 4 days without a new check, and returns to the operator's re-check list after 12 h.
+3. decay_confidence (every 15 min): the "still there" percentage of every flood spot.
+   Floodwater in Misrata rarely drains or dries, so a spot someone saw stays on the map until
+   someone says it is gone: a driver's "cleared" votes, an operator's "dry" check or archive,
+   or Mawasim's "road reopened". Time alone only dims it: C(t) = C0 * e^(-lambda * t), with
+   lambda = 0.002/h while raining and 0.01/h dry (0.001 and 0.005 for water an operator saw
+   on site), and never below STILL_THERE_FLOOR (20%). A fresh 75% report takes about 5 dry
+   days to fade to the floor, and then waits there for a check.
+   Machine signals nobody has confirmed (an unconfirmed traffic anomaly) are not seen water:
+   they keep the fast decay, lambda = 0.05 raining and 0.35 dry, and retire below 15.
+   Each stretch of time decays at the rate of the weather during it, not the weather now. A
+   free host sleeps and stops polling, so after a gap the missing hours come from
+   Open-Meteo's hourly history. Time whose weather is still unknown decays at the slow rain
+   rate: a missing reading must never fade a report faster than rain would.
+   A retired spot stays a known flood spot for future storms (migration 010).
 """
 
 import logging
@@ -52,14 +57,20 @@ ANOMALY_MIN_PINGS = 3
 ANOMALY_SEVERITY = 2
 ANOMALY_CONFIDENCE = 55.0
 
-# Time decay
-DECAY_LAMBDA_RAINING = 0.05
-DECAY_LAMBDA_DRY = 0.35
-# Operator-confirmed standing water fades over days, not hours.
-DECAY_LAMBDA_STANDING_RAINING = 0.01
-DECAY_LAMBDA_STANDING_DRY = 0.02
+# Time decay of flood spots someone saw: very slow, and never below the floor. Only a
+# confirmation that the water is gone retires one.
+DECAY_LAMBDA_RAINING = 0.002
+DECAY_LAMBDA_DRY = 0.01
+# Water an operator confirmed on site fades even slower.
+DECAY_LAMBDA_STANDING_RAINING = 0.001
+DECAY_LAMBDA_STANDING_DRY = 0.005
+STILL_THERE_FLOOR = 20.0
+# Unconfirmed machine signals (nobody saw water) fade within hours and retire below 15.
+DECAY_LAMBDA_UNCONFIRMED_RAINING = 0.05
+DECAY_LAMBDA_UNCONFIRMED_DRY = 0.35
 DEACTIVATE_BELOW = 15.0
-
+# The same rule as app.queries.UNCONFIRMED_MACHINE_REPORT.
+UNCONFIRMED_SQL = "source_type IN ('traffic_anomaly', 'ai_prediction') AND confirmations_count = 0"
 
 # --------------------------------------------------------------------------- pure rules
 
@@ -81,15 +92,31 @@ def is_traffic_anomaly(
     )
 
 
-def decay_lambda(is_raining: bool, standing: bool = False) -> float:
+def decay_lambda(is_raining: bool, standing: bool = False, unconfirmed: bool = False) -> float:
+    if unconfirmed:
+        return DECAY_LAMBDA_UNCONFIRMED_RAINING if is_raining else DECAY_LAMBDA_UNCONFIRMED_DRY
     if standing:
         return DECAY_LAMBDA_STANDING_RAINING if is_raining else DECAY_LAMBDA_STANDING_DRY
     return DECAY_LAMBDA_RAINING if is_raining else DECAY_LAMBDA_DRY
 
 
-def decayed_confidence(c0: float, hours: float, is_raining: bool, standing: bool = False) -> float:
-    """C(t) = C0 * e^(-lambda * t), t in hours."""
-    return c0 * math.exp(-decay_lambda(is_raining, standing) * max(0.0, hours))
+def floored(c0: float, c: float, unconfirmed: bool = False) -> float:
+    """A seen spot never decays below STILL_THERE_FLOOR (nor rises: votes may have left it
+    lower). Unconfirmed machine signals have no floor."""
+    return c if unconfirmed else max(c, min(c0, STILL_THERE_FLOOR))
+
+
+def decayed_confidence(
+    c0: float, hours: float, is_raining: bool, standing: bool = False, unconfirmed: bool = False
+) -> float:
+    """C(t) = C0 * e^(-lambda * t), t in hours; floored for seen spots."""
+    c = c0 * math.exp(-decay_lambda(is_raining, standing, unconfirmed) * max(0.0, hours))
+    return floored(c0, c, unconfirmed)
+
+
+def retires_by_decay(c: float, unconfirmed: bool) -> bool:
+    """Only unconfirmed machine signals retire on time alone."""
+    return unconfirmed and c < DEACTIVATE_BELOW
 
 
 def weather_segments(
@@ -123,11 +150,12 @@ def decay_exponent(
     spans: Iterable[weather.RainSpan],
     unknown_raining: bool = True,
     standing: bool = False,
+    unconfirmed: bool = False,
 ) -> float:
     """Integral of lambda over [since, now], in hours: each span at its own rate, and time
     no span covers at the rate for `unknown_raining` (rain by default)."""
     return sum(
-        decay_lambda(unknown_raining if state is None else state, standing) * hours
+        decay_lambda(unknown_raining if state is None else state, standing, unconfirmed) * hours
         for hours, state in weather_segments(since, now, spans)
     )
 
@@ -330,10 +358,12 @@ async def run_confidence_decay(
     now: datetime | None = None,
     spans: list[weather.RainSpan] | None = None,
 ) -> dict[str, int]:
-    """Decay every active report since its confidence was last set; retire those below 15.
+    """Dim every active report since its confidence was last set.
 
-    With `spans`, each stretch decays at the weather of that stretch (unknown time at the
-    rain rate). Without, the whole interval uses `is_raining` (rain when None).
+    Seen spots fade slowly to STILL_THERE_FLOOR and stay active; only unconfirmed machine
+    signals retire (below 15). With `spans`, each stretch decays at the weather of that
+    stretch (unknown time at the rain rate). Without, the whole interval uses `is_raining`
+    (rain when None).
     """
     now = now or datetime.now(UTC)
     unknown_raining = True if is_raining is None or spans is not None else is_raining
@@ -341,10 +371,11 @@ async def run_confidence_decay(
         (
             await session.execute(
                 text(
-                    """
+                    f"""
                 SELECT report_id, confidence_score::float AS c,
                        COALESCE(confidence_updated_at, last_confirmed_at) AS since,
-                       field_verified_at IS NOT NULL AS standing
+                       field_verified_at IS NOT NULL AS standing,
+                       ({UNCONFIRMED_SQL}) AS unconfirmed
                 FROM flood_reports WHERE is_active
                 """
                 )
@@ -355,9 +386,18 @@ async def run_confidence_decay(
     )
     updates = []
     for r in rows:
-        exponent = decay_exponent(r["since"], now, spans or [], unknown_raining, r["standing"])
-        c = round(r["c"] * math.exp(-exponent), 2)
-        updates.append({"id": r["report_id"], "c": c, "active": c >= DEACTIVATE_BELOW, "now": now})
+        exponent = decay_exponent(
+            r["since"], now, spans or [], unknown_raining, r["standing"], r["unconfirmed"]
+        )
+        c = round(floored(r["c"], r["c"] * math.exp(-exponent), r["unconfirmed"]), 2)
+        updates.append(
+            {
+                "id": r["report_id"],
+                "c": c,
+                "active": not retires_by_decay(c, r["unconfirmed"]),
+                "now": now,
+            }
+        )
     if updates:
         await session.execute(
             text(
@@ -372,6 +412,7 @@ async def run_confidence_decay(
     return {
         "decayed": len(updates),
         "deactivated": sum(1 for u in updates if not u["active"]),
+        "at_floor": sum(1 for u in updates if u["active"] and u["c"] <= STILL_THERE_FLOOR),
     }
 
 
