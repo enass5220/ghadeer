@@ -84,6 +84,25 @@ export function fetchSegments(): Promise<RoadSegments> {
   return fetch(`${BASE}/segments`).then((r) => json<RoadSegments>(r))
 }
 
+/** A place drivers reported or operators confirmed flooded, kept after the water is gone. */
+export interface KnownSpotProps {
+  spot_id: string
+  segment_id: number | null
+  road_name: string | null
+  max_severity: Severity
+  times_reported: number
+  times_confirmed_flooded: number
+  last_flooded_at: string
+  /** Water on the live map here right now. */
+  active_now: boolean
+}
+export type KnownSpots = FeatureCollection<Point, KnownSpotProps>
+
+/** Past flood spots, for the optional "past floods" reference layer (not used for warnings). */
+export function fetchKnownSpots(): Promise<KnownSpots> {
+  return fetch(`${BASE}/hazards/known-spots`).then((r) => json<KnownSpots>(r))
+}
+
 export function submitReport([lng, lat]: [number, number], severity: Severity) {
   return post('/reports', { lat, lng, severity_level: severity }).then((r) => json<ReportHazardProps>(r))
 }

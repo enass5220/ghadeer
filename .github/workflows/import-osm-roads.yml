@@ -112,6 +112,17 @@ jobs:
             ${{ inputs.prune && '--prune' || '' }} \
             --geojson misrata-roads.geojson | tee import.log
 
+      # Coastline, sabkha, wetlands, underpasses/fords and upstream catchment for the flood
+      # model (scripts/enrich_terrain.py). Uses the elevations cached above; fetches only the
+      # few DEM cells still missing around each road's low point.
+      - name: Enrich terrain
+        if: inputs.mode == 'import'
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          python -m scripts.enrich_terrain --highways "$HIGHWAYS" --budget 3000 \
+            --save-overpass overpass-terrain.json | tee -a import.log
+
       - name: Summary
         if: always()
         run: |
@@ -127,6 +138,7 @@ jobs:
           path: |
             backend/misrata-roads.geojson
             backend/overpass.json
+            backend/overpass-terrain.json
             backend/import.log
           if-no-files-found: ignore
           retention-days: 14

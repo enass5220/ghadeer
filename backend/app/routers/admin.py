@@ -15,6 +15,7 @@ from app.queries import (
     UNCONFIRMED_MACHINE_REPORT,
     current_risk_sql,
     field_check_segments,
+    known_spot_features,
     recheck_segments,
     report_features,
     segment_features,
@@ -24,6 +25,7 @@ from app.routers.reports import REPORT_COLUMNS
 from app.schemas import (
     AdminOverview,
     AdminStats,
+    FeatureCollection,
     FieldVerifyCreate,
     FieldVerifyOut,
     ForecastStatus,
@@ -104,9 +106,16 @@ async def overview(session: AsyncSession = Depends(get_session)) -> AdminOvervie
         ),
         recheck_segments=await recheck_segments(session),
         needs_verification_segments=needs_verification,
+        known_spots=await known_spot_features(session, include_notes=True),
         recent_verifications=[VerificationOut(**r) for r in verifications.mappings()],
         model=ModelInfo(**ml_predictor.get_predictor().info()),
     )
+
+
+@router.get("/known-spots", response_model=FeatureCollection)
+async def admin_known_spots(session: AsyncSession = Depends(get_session)) -> FeatureCollection:
+    """Known flood spots with the operators' and citizens' notes (the public feed omits them)."""
+    return await known_spot_features(session, include_notes=True)
 
 
 @router.post("/forecast/refresh", response_model=ForecastStatus)
@@ -356,6 +365,7 @@ async def field_verify(
             )
         ).scalar_one()
         ids.append(created)
+    known_spot_id = None
     if body.actual_verified_state:
         await session.execute(
             text(
@@ -364,9 +374,44 @@ async def field_verify(
             ),
             {"id": body.segment_id},
         )
+        known_spot_id = await record_confirmed_spot(
+            session, verification["verification_id"], body, ids[0]
+        )
     await session.commit()
     return FieldVerifyOut(
         verification=VerificationOut(**verification),
         updated_report_ids=ids if body.actual_verified_state else [],
         closed_report_ids=[] if body.actual_verified_state else ids,
+        known_spot_id=known_spot_id,
     )
+
+
+async def record_confirmed_spot(
+    session: AsyncSession, verification_id: uuid.UUID, body: FieldVerifyCreate, report_id
+) -> uuid.UUID:
+    """Upsert the known flood spot for an operator's "flooded" check (migration 011): at the
+    checked report's pin, the road's existing spot, or a new spot. Kept for good, whatever
+    happens to the report later."""
+    return (
+        await session.execute(
+            text(
+                """
+                WITH spot AS (
+                    SELECT record_known_flood_spot(
+                        :segment_id, r.geom, r.severity_level, TRUE, r.report_id, :notes
+                    ) AS spot_id
+                    FROM flood_reports r WHERE r.report_id = :report_id
+                )
+                UPDATE ai_field_verifications v SET known_spot_id = spot.spot_id
+                FROM spot WHERE v.verification_id = :vid
+                RETURNING v.known_spot_id
+                """
+            ),
+            {
+                "segment_id": body.segment_id,
+                "report_id": report_id,
+                "notes": body.admin_notes,
+                "vid": verification_id,
+            },
+        )
+    ).scalar_one()

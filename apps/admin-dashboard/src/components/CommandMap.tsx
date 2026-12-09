@@ -5,6 +5,7 @@ import {
   type MapLayerMouseEvent,
   Map as MLMap,
   NavigationControl,
+  Popup,
 } from 'maplibre-gl'
 import { useEffect, useMemo, useRef } from 'react'
 import type { Overview, ReportProps, SegmentProps, Segments } from '../lib/api'
@@ -12,7 +13,7 @@ import { FIELD_CHECK_FROM, SEVERITY, isUnconfirmedMachine, validForecast } from 
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
 import { type Badge, StillThereBadges, stillThereOpacity } from '../lib/stillThere'
 
-export type LayerKey = 'reports' | 'anomalies' | 'forecast' | 'ai' | 'basins'
+export type LayerKey = 'reports' | 'anomalies' | 'forecast' | 'ai' | 'basins' | 'known'
 export type Layers = Record<LayerKey, boolean>
 
 export const LAYER_INFO: { key: LayerKey; label: string; swatch: string }[] = [
@@ -21,6 +22,7 @@ export const LAYER_INFO: { key: LayerKey; label: string; swatch: string }[] = [
   { key: 'forecast', label: 'AI forecast risk (next 24 h)', swatch: 'bg-gradient-to-r from-yellow-400 via-orange-500 to-fuchsia-600' },
   { key: 'ai', label: 'AI flood risk now (while raining)', swatch: 'bg-gradient-to-r from-green-500 via-yellow-400 to-red-600' },
   { key: 'basins', label: 'Chronic basins & known flood spots', swatch: 'bg-gradient-to-r from-indigo-500 to-cyan-400' },
+  { key: 'known', label: 'Known flood spots (history)', swatch: 'bg-teal-300 ring-2 ring-teal-600' },
 ]
 
 const LAYER_IDS: Record<LayerKey, string[]> = {
@@ -29,6 +31,7 @@ const LAYER_IDS: Record<LayerKey, string[]> = {
   forecast: ['forecast-risk'],
   ai: ['ai-risk'],
   basins: ['basins'],
+  known: ['known-spots', 'known-spots-count'],
 }
 
 export type Selection =
@@ -100,6 +103,13 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
           },
         })),
       } as FeatureCollection,
+      known: {
+        type: 'FeatureCollection',
+        features: (overview?.known_spots?.features ?? []).map((f) => ({
+          ...f,
+          properties: { ...f.properties, times: f.properties.times_reported + f.properties.times_confirmed_flooded },
+        })),
+      } as FeatureCollection,
       badges: pins.map((f) => ({
         id: f.properties.report_id,
         lngLat: f.geometry.coordinates as [number, number],
@@ -117,7 +127,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     let raf = 0
 
     m.on('load', () => {
-      for (const id of ['segments', 'basins', 'forecast', 'anomaly-lines', 'anomaly-points', 'pins']) {
+      for (const id of ['segments', 'basins', 'forecast', 'anomaly-lines', 'anomaly-points', 'known', 'pins']) {
         m.addSource(id, { type: 'geojson', data: EMPTY })
       }
       // Every road, faint: click any road to mark it flooded or clear.
@@ -171,6 +181,29 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         source: 'anomaly-points',
         paint: { 'circle-color': '#f59e0b', 'circle-radius': 10, 'circle-opacity': 0.8, 'circle-stroke-width': 2, 'circle-stroke-color': '#fff' },
       })
+      // Every place people reported or operators confirmed flooded, kept after it is cleared:
+      // a hollow teal ring (solid while water is on the map there), bigger the more often seen.
+      m.addLayer({
+        id: 'known-spots',
+        type: 'circle',
+        source: 'known',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['get', 'times'], 1, 7, 10, 14],
+          'circle-color': '#5eead4',
+          'circle-opacity': ['case', ['get', 'active_now'], 0.55, 0.12],
+          'circle-stroke-color': ['match', ['get', 'max_severity'], 3, '#0f766e', 2, '#0d9488', '#14b8a6'],
+          'circle-stroke-width': ['case', ['>', ['get', 'times_confirmed_flooded'], 0], 3, 2],
+        },
+      })
+      m.addLayer({
+        id: 'known-spots-count',
+        type: 'symbol',
+        source: 'known',
+        minzoom: 14,
+        filter: ['>', ['get', 'times'], 1],
+        layout: { 'text-field': ['to-string', ['get', 'times']], 'text-size': 11, 'text-allow-overlap': true },
+        paint: { 'text-color': '#134e4a', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
+      })
       m.addLayer({
         id: 'report-pins',
         type: 'circle',
@@ -190,6 +223,14 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         const f = e.features?.[0]
         if (!f) return
         const p = f.properties as Record<string, unknown>
+        if (f.layer.id === 'known-spots') {
+          new Popup({ closeButton: true, maxWidth: '260px' })
+            .setLngLat((f.geometry as Point).coordinates as [number, number])
+            .setDOMContent(knownSpotPopup(p))
+            .addTo(m)
+          if (typeof p.segment_id === 'number') onSelectRef.current({ kind: 'segment', segmentId: p.segment_id })
+          return
+        }
         if (f.layer.id === 'report-pins' || f.layer.id === 'anomaly-points') {
           if (f.layer.id === 'anomaly-points' && typeof p.segment_id === 'number') {
             onSelectRef.current({ kind: 'segment', segmentId: p.segment_id, reportId: String(p.report_id) })
@@ -200,7 +241,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
         }
       }
       // Topmost first, so a click on a pin over a segment selects the pin.
-      const clickable = ['report-pins', 'anomaly-points', 'anomaly-lines', 'forecast-risk', 'ai-risk', 'basins', 'roads']
+      const clickable = ['report-pins', 'known-spots', 'anomaly-points', 'anomaly-lines', 'forecast-risk', 'ai-risk', 'basins', 'roads']
       m.on('click', (e) => {
         const visible = clickable.filter((id) => m.getLayoutProperty(id, 'visibility') !== 'none')
         const hit = m.queryRenderedFeatures(e.point, { layers: visible })[0]
@@ -246,6 +287,7 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
     ;(m.getSource('forecast') as GeoJSONSource).setData(d.forecast)
     ;(m.getSource('anomaly-lines') as GeoJSONSource).setData(d.anomalyLines)
     ;(m.getSource('anomaly-points') as GeoJSONSource).setData(d.anomalyPoints)
+    ;(m.getSource('known') as GeoJSONSource).setData(d.known)
     ;(m.getSource('pins') as GeoJSONSource).setData(d.pins)
     badgeLayer.current?.set(d.badges)
   }
@@ -296,4 +338,32 @@ export default function CommandMap({ overview, segments, layers, onToggle, onSel
       </fieldset>
     </div>
   )
+}
+
+const SEVERITY_WORDS: Record<number, string> = { 1: 'shallow', 2: 'curb-high', 3: 'impassable' }
+
+/** Popup body for a known flood spot, built with DOM nodes so notes are never parsed as HTML. */
+function knownSpotPopup(p: Record<string, unknown>): HTMLElement {
+  const root = document.createElement('div')
+  root.className = 'text-xs text-slate-800 space-y-0.5'
+  const line = (text: string, bold = false) => {
+    const d = document.createElement('div')
+    d.textContent = text
+    if (bold) d.className = 'font-semibold text-sm'
+    root.appendChild(d)
+  }
+  const date = (v: unknown) => (typeof v === 'string' && v ? new Date(v).toLocaleString() : 'never')
+  line(String(p.road_name || 'Known flood spot'), true)
+  line(p.active_now ? 'Flooded now (on the live map)' : 'Cleared: historical reference')
+  line(`Worst seen: ${SEVERITY_WORDS[Number(p.max_severity)] ?? p.max_severity}`)
+  line(`Reported ${p.times_reported}x, confirmed on site ${p.times_confirmed_flooded}x`)
+  line(`Last flooded: ${date(p.last_flooded_at)}`)
+  const terrain = [
+    p.is_underpass_or_ford === true ? 'underpass/ford' : null,
+    p.near_lowland_or_sabkha === true ? 'near sabkha/lowland' : null,
+    typeof p.distance_to_coast_km === 'number' ? `${Number(p.distance_to_coast_km).toFixed(1)} km from coast` : null,
+  ].filter(Boolean)
+  if (terrain.length) line(terrain.join(' · '))
+  if (typeof p.notes === 'string' && p.notes) line(`Notes: ${p.notes}`)
+  return root
 }

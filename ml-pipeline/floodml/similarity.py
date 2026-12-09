@@ -2,7 +2,10 @@
 
 With only a handful of real Misrata floods, the XGBoost model mostly knows the synthetic
 hydrology rules. This adds a direct, explainable signal: how closely a road's terrain
-matches a road citizens or operators confirmed flooded.
+matches a road citizens or operators confirmed flooded: its dip, slope, upstream catchment,
+distance to the coast, and whether it is an underpass/ford or beside a sabkha. (Two flat
+Coastal Highway spots that flooded with dips of only 0.4-1.1 m look alike mostly through the
+coast and sabkha columns.)
 
 Training (`fit_terrain_profile`): every real flooded row is a prototype, described by its
 terrain features (TERRAIN_COLUMNS). Each feature is standardised with the mean and spread
@@ -33,7 +36,16 @@ import pandas as pd
 
 from floodml.features import LABEL_COLUMN
 
-TERRAIN_COLUMNS = ["basin_risk_score", "min_elevation_m", "elevation_relief_m", "slope_pct"]
+TERRAIN_COLUMNS = [
+    "basin_risk_score",
+    "min_elevation_m",
+    "elevation_relief_m",
+    "slope_pct",
+    "upstream_catchment_score",
+    "distance_to_coast_km",
+    "near_lowland_or_sabkha",
+    "is_underpass_or_ford",
+]
 # Smallest spread used to standardise each feature, so near-identical sample roads do not
 # make tiny terrain differences look huge.
 STD_FLOOR = {
@@ -41,6 +53,10 @@ STD_FLOOR = {
     "min_elevation_m": 2.0,
     "elevation_relief_m": 0.5,
     "slope_pct": 0.5,
+    "upstream_catchment_score": 5.0,
+    "distance_to_coast_km": 1.0,
+    "near_lowland_or_sabkha": 0.5,
+    "is_underpass_or_ford": 0.5,
 }
 KERNEL = 2.0
 ALPHA = 0.9

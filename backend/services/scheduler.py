@@ -30,7 +30,8 @@
    free host sleeps and stops polling, so after a gap the missing hours come from
    Open-Meteo's hourly history. Time whose weather is still unknown decays at the slow rain
    rate: a missing reading must never fade a report faster than rain would.
-   A retired spot stays a known flood spot for future storms (migration 010).
+   Human reports (drivers, Mawasim, operator-confirmed) are never retired by decay at all.
+   A retired spot stays a known flood spot for future storms (migrations 010 and 011).
 """
 
 import logging
@@ -71,6 +72,10 @@ DECAY_LAMBDA_UNCONFIRMED_DRY = 0.35
 DEACTIVATE_BELOW = 15.0
 # The same rule as app.queries.UNCONFIRMED_MACHINE_REPORT.
 UNCONFIRMED_SQL = "source_type IN ('traffic_anomaly', 'ai_prediction') AND confirmations_count = 0"
+# Reports a person stands behind: a driver's report, a Mawasim citizen report, or anything an
+# operator confirmed on site. Decay never takes these off the map; only an explicit clear does
+# (drivers' "cleared" votes, an operator's "dry" check or archive, Mawasim's "road reopened").
+HUMAN_SQL = "source_type IN ('crowd_report', 'external_feed') OR field_verified_at IS NOT NULL"
 
 # --------------------------------------------------------------------------- pure rules
 
@@ -361,7 +366,9 @@ async def run_confidence_decay(
     """Dim every active report since its confidence was last set.
 
     Seen spots fade slowly to STILL_THERE_FLOOR and stay active; only unconfirmed machine
-    signals retire (below 15). With `spans`, each stretch decays at the weather of that
+    signals retire (below 15). Human reports (HUMAN_SQL) are never set inactive here: they
+    stay on the map until explicitly cleared, and their place is kept in known_flood_spots
+    for good (migration 011). With `spans`, each stretch decays at the weather of that
     stretch (unknown time at the rain rate). Without, the whole interval uses `is_raining`
     (rain when None).
     """
@@ -375,7 +382,8 @@ async def run_confidence_decay(
                 SELECT report_id, confidence_score::float AS c,
                        COALESCE(confidence_updated_at, last_confirmed_at) AS since,
                        field_verified_at IS NOT NULL AS standing,
-                       ({UNCONFIRMED_SQL}) AS unconfirmed
+                       ({UNCONFIRMED_SQL}) AND NOT ({HUMAN_SQL}) AS unconfirmed,
+                       ({HUMAN_SQL}) AS human
                 FROM flood_reports WHERE is_active
                 """
                 )
@@ -394,7 +402,8 @@ async def run_confidence_decay(
             {
                 "id": r["report_id"],
                 "c": c,
-                "active": not retires_by_decay(c, r["unconfirmed"]),
+                # a person's report stays until someone clears it, whatever its confidence
+                "active": r["human"] or not retires_by_decay(c, r["unconfirmed"]),
                 "now": now,
             }
         )

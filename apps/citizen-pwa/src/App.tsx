@@ -7,13 +7,15 @@ import { useGeofenceWarnings } from './hooks/useGeofenceWarnings'
 import { useGeolocation } from './hooks/useGeolocation'
 import { useHazards } from './hooks/useHazards'
 import { useTelemetry } from './hooks/useTelemetry'
-import { type Severity, type Tier, submitReport, verifyReport } from './lib/api'
+import { type KnownSpots, type Severity, type Tier, fetchKnownSpots, submitReport, verifyReport } from './lib/api'
 import type { LngLat } from './lib/geo'
 import { hazardId, isForecast, warningText } from './lib/hazards'
 import { speak, unlockSpeech } from './lib/speech'
 
 const TIER_KEY = 'fg.vehicleTier'
 const MUTED_KEY = 'fg.audioMuted'
+const KNOWN_KEY = 'fg.showPastFloods'
+const KNOWN_REFRESH_MS = 10 * 60 * 1000
 
 function loadTier(): Tier {
   const v = Number(localStorage.getItem(TIER_KEY))
@@ -28,6 +30,8 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [followToken, setFollowToken] = useState(0)
+  const [showKnown, setShowKnown] = useState(() => localStorage.getItem(KNOWN_KEY) === '1')
+  const [knownSpots, setKnownSpots] = useState<KnownSpots | null>(null)
   const centerRef = useRef<(() => LngLat) | null>(null)
 
   const geo = useGeolocation()
@@ -38,6 +42,23 @@ export default function App() {
 
   useEffect(() => localStorage.setItem(TIER_KEY, String(tier)), [tier])
   useEffect(() => localStorage.setItem(MUTED_KEY, muted ? '1' : '0'), [muted])
+  useEffect(() => localStorage.setItem(KNOWN_KEY, showKnown ? '1' : '0'), [showKnown])
+
+  // Past flood spots: fetched only while the layer is on, refreshed every 10 minutes.
+  useEffect(() => {
+    if (!showKnown) return
+    let live = true
+    const load = () =>
+      fetchKnownSpots()
+        .then((d) => live && setKnownSpots(d))
+        .catch(() => undefined) // keep the last copy; the layer is reference only
+    void load()
+    const id = setInterval(load, KNOWN_REFRESH_MS)
+    return () => {
+      live = false
+      clearInterval(id)
+    }
+  }, [showKnown])
 
   // Speech must be started once from a user gesture on iOS before timed warnings can play.
   useEffect(() => {
@@ -119,6 +140,7 @@ export default function App() {
         onSelect={(id) => !reportPin && setSelectedId(id)}
         followToken={followToken}
         centerRef={centerRef}
+        knownSpots={showKnown ? knownSpots : null}
       />
 
       <TopBar
@@ -156,6 +178,18 @@ export default function App() {
               className={`h-14 w-14 rounded-full text-2xl shadow-lg ${muted ? 'bg-white text-slate-500' : 'bg-emerald-600 text-white'}`}
             >
               {muted ? '🔇' : '🔊'}
+            </button>
+            <button
+              onClick={() => {
+                setToast(showKnown ? 'Past flood spots hidden.' : 'Showing past flood spots (teal rings).')
+                setShowKnown((v) => !v)
+              }}
+              aria-pressed={showKnown}
+              aria-label={showKnown ? 'Hide past flood spots' : 'Show past flood spots'}
+              title="Past flood spots"
+              className={`h-14 w-14 rounded-full text-3xl font-bold leading-none shadow-lg ${showKnown ? 'bg-teal-600 text-white' : 'bg-white text-teal-700'}`}
+            >
+              ◌
             </button>
             <button
               onClick={() => setFollowToken((n) => n + 1)}

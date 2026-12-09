@@ -1,0 +1,340 @@
+{
+ "version": 0.6,
+ "generator": "FloodGuard test fixture (hand-made, not real OSM data)",
+ "elements": [
+  {
+   "type": "way",
+   "id": 9001,
+   "tags": {
+    "highway": "primary",
+    "surface": "asphalt",
+    "name": "Fixture Primary"
+   }
+  },
+  {
+   "type": "way",
+   "id": 9002,
+   "tags": {
+    "highway": "residential",
+    "surface": "sand",
+    "tunnel": "yes"
+   }
+  },
+  {
+   "type": "way",
+   "id": 9003,
+   "tags": {
+    "highway": "secondary",
+    "layer": "-1",
+    "surface": "concrete:plates"
+   }
+  },
+  {
+   "type": "way",
+   "id": 9004,
+   "tags": {
+    "highway": "unclassified",
+    "ford": "yes",
+    "surface": "dirt"
+   }
+  },
+  {
+   "type": "way",
+   "id": 9005,
+   "tags": {
+    "highway": "tertiary"
+   }
+  },
+  {
+   "type": "node",
+   "id": 77,
+   "lat": 32.3943,
+   "lon": 15.0326,
+   "tags": {
+    "ford": "yes"
+   }
+  },
+  {
+   "type": "node",
+   "id": 78,
+   "lat": 32.3,
+   "lon": 15.0,
+   "tags": {
+    "ford": "no"
+   }
+  },
+  {
+   "type": "way",
+   "id": 8001,
+   "tags": {
+    "natural": "coastline"
+   },
+   "geometry": [
+    {
+     "lon": 15.0,
+     "lat": 32.405
+    },
+    {
+     "lon": 15.1,
+     "lat": 32.392
+    },
+    {
+     "lon": 15.2,
+     "lat": 32.38
+    },
+    {
+     "lon": 15.26,
+     "lat": 32.372
+    }
+   ],
+   "nodes": [
+    800100,
+    800101,
+    800102,
+    800103
+   ]
+  },
+  {
+   "type": "way",
+   "id": 8002,
+   "tags": {
+    "natural": "wetland",
+    "wetland": "saltmarsh",
+    "name": "Fixture Sabkha"
+   },
+   "geometry": [
+    {
+     "lon": 15.036,
+     "lat": 32.39
+    },
+    {
+     "lon": 15.046,
+     "lat": 32.39
+    },
+    {
+     "lon": 15.046,
+     "lat": 32.4
+    },
+    {
+     "lon": 15.036,
+     "lat": 32.4
+    },
+    {
+     "lon": 15.036,
+     "lat": 32.39
+    }
+   ],
+   "nodes": [
+    800200,
+    800201,
+    800202,
+    800203,
+    800204
+   ]
+  },
+  {
+   "type": "way",
+   "id": 8003,
+   "tags": {
+    "landuse": "basin",
+    "basin": "retention"
+   },
+   "geometry": [
+    {
+     "lon": 15.0905,
+     "lat": 32.377
+    },
+    {
+     "lon": 15.0915,
+     "lat": 32.377
+    },
+    {
+     "lon": 15.0915,
+     "lat": 32.3778
+    },
+    {
+     "lon": 15.0905,
+     "lat": 32.3778
+    },
+    {
+     "lon": 15.0905,
+     "lat": 32.377
+    }
+   ],
+   "nodes": [
+    800300,
+    800301,
+    800302,
+    800303,
+    800304
+   ]
+  },
+  {
+   "type": "way",
+   "id": 8004,
+   "tags": {
+    "natural": "wetland",
+    "wetland": "marsh"
+   },
+   "geometry": [
+    {
+     "lon": 15.15,
+     "lat": 32.33
+    },
+    {
+     "lon": 15.152,
+     "lat": 32.33
+    },
+    {
+     "lon": 15.152,
+     "lat": 32.332
+    },
+    {
+     "lon": 15.15,
+     "lat": 32.33
+    }
+   ],
+   "nodes": [
+    800400,
+    800401,
+    800402,
+    800403
+   ]
+  },
+  {
+   "type": "way",
+   "id": 8005,
+   "tags": {
+    "natural": "wetland",
+    "name": "سبخة الاختبار"
+   },
+   "geometry": [
+    {
+     "lon": 15.25,
+     "lat": 32.3
+    },
+    {
+     "lon": 15.26,
+     "lat": 32.3
+    },
+    {
+     "lon": 15.26,
+     "lat": 32.31
+    },
+    {
+     "lon": 15.25,
+     "lat": 32.3
+    }
+   ],
+   "nodes": [
+    800500,
+    800501,
+    800502,
+    800503
+   ]
+  },
+  {
+   "type": "relation",
+   "id": 7001,
+   "tags": {
+    "type": "multipolygon",
+    "landuse": "salt_pond",
+    "name": "Fixture Salt Pans"
+   },
+   "members": [
+    {
+     "type": "way",
+     "ref": 1,
+     "role": "outer",
+     "geometry": [
+      {
+       "lon": 15.22,
+       "lat": 32.36
+      },
+      {
+       "lon": 15.23,
+       "lat": 32.36
+      },
+      {
+       "lon": 15.23,
+       "lat": 32.366
+      }
+     ]
+    },
+    {
+     "type": "way",
+     "ref": 2,
+     "role": "outer",
+     "geometry": [
+      {
+       "lon": 15.22,
+       "lat": 32.36
+      },
+      {
+       "lon": 15.22,
+       "lat": 32.366
+      },
+      {
+       "lon": 15.23,
+       "lat": 32.366
+      }
+     ]
+    },
+    {
+     "type": "way",
+     "ref": 3,
+     "role": "inner",
+     "geometry": [
+      {
+       "lon": 15.224,
+       "lat": 32.362
+      },
+      {
+       "lon": 15.226,
+       "lat": 32.362
+      },
+      {
+       "lon": 15.226,
+       "lat": 32.364
+      },
+      {
+       "lon": 15.224,
+       "lat": 32.362
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "type": "way",
+   "id": 8006,
+   "tags": {
+    "natural": "wood"
+   },
+   "geometry": [
+    {
+     "lon": 15.0,
+     "lat": 32.3
+    },
+    {
+     "lon": 15.01,
+     "lat": 32.3
+    },
+    {
+     "lon": 15.01,
+     "lat": 32.31
+    },
+    {
+     "lon": 15.0,
+     "lat": 32.3
+    }
+   ],
+   "nodes": [
+    800600,
+    800601,
+    800602,
+    800603
+   ]
+  }
+ ]
+}

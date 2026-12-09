@@ -9,7 +9,9 @@ import pandas as pd
 _SEGMENT_TERRAIN = """
        s.basin_risk_score::float AS basin_risk_score,
        s.min_elevation::float AS min_elevation, s.max_elevation::float AS max_elevation,
-       ST_Length(s.geom::geography) AS length_m"""
+       ST_Length(s.geom::geography) AS length_m,
+       s.is_underpass_or_ford, s.upstream_catchment_score::float AS upstream_catchment_score,
+       s.distance_to_coast_km::float AS distance_to_coast_km, s.near_lowland_or_sabkha"""
 
 # Soil moisture and rain from the stored poll closest to an event (within 3 hours): the
 # fallback when the Open-Meteo history backfill is unavailable.
@@ -53,7 +55,8 @@ EVIDENCE_CONFIDENCE_SQL = """LEAST(100, GREATEST(0,
         - :penalty * r.denials_count))"""
 
 # Citizen flood reports as positive examples. A report is used, active or retired, when
-#  * it is a crowd report (or a Mawasim report of water on a road) whose vote-based confidence is at least :min_confidence,
+#  * it is a crowd report (or a Mawasim report of water on a road) whose vote-based
+#    confidence is at least :min_confidence,
 #  * no operator verification is linked to it, or checked its road within 6 hours of it: a
 #    false alarm verdict refutes the report, and a confirmed one already records the same
 #    flood (that verification row is used instead, so the flood is not counted twice).
@@ -65,6 +68,8 @@ SELECT r.report_id::text AS report_id, seg.segment_id, r.created_at AS event_at,
        r.confirmations_count, r.denials_count,
        {EVIDENCE_CONFIDENCE_SQL} AS evidence_confidence,
        seg.basin_risk_score, seg.min_elevation, seg.max_elevation, seg.length_m,
+       seg.is_underpass_or_ford, seg.upstream_catchment_score, seg.distance_to_coast_km,
+       seg.near_lowland_or_sabkha,
        w.soil_moisture_m3m3, w.stored_precipitation_1h_mm, w.stored_precipitation_24h_mm
 FROM flood_reports r
 JOIN LATERAL (
@@ -93,7 +98,8 @@ ORDER BY r.created_at
 
 # Every road segment's terrain, and whether it may serve as a hard negative: no flood
 # evidence of any kind (a report within :buffer_m other than the model's own predictions,
-# or a confirmed verification) has ever touched it.
+# a confirmed verification, or a known flood spot within :buffer_m, which outlives cleared
+# and deleted reports) has ever touched it.
 SEGMENTS_SQL = f"""
 SELECT s.segment_id, {_SEGMENT_TERRAIN},
        NOT EXISTS (
@@ -103,9 +109,51 @@ SELECT s.segment_id, {_SEGMENT_TERRAIN},
        ) AND NOT EXISTS (
            SELECT 1 FROM ai_field_verifications v
            WHERE v.segment_id = s.segment_id AND v.actual_verified_state
+       ) AND NOT EXISTS (
+           SELECT 1 FROM known_flood_spots k
+           WHERE k.segment_id = s.segment_id
+              OR ST_DWithin(k.geom::geography, s.geom::geography, :buffer_m)
        ) AS negative_candidate
 FROM road_segments s
 ORDER BY s.segment_id
+"""
+
+# Known flood spots (migration 011): every place a person reported or an operator confirmed
+# flooded, kept after its reports are cleared or deleted. Each is a positive at its road (or
+# the nearest one within :snap_m) at the last time water was seen there, when the flood is
+# corroborated: an operator confirmed it, one of its reports was trusted by the crowd, or
+# (its reports deleted) several people reported it. A lone report voted down stays a spot on
+# the map but does not teach the model. The dataset uses a
+# spot only when no report or verification row already records a flood on that road, so a
+# flood is never counted twice (dataset.known_spot_rows).
+KNOWN_SPOTS_SQL = f"""
+SELECT k.spot_id::text AS spot_id, seg.segment_id, k.last_flooded_at AS event_at,
+       ST_Y(k.geom) AS latitude, ST_X(k.geom) AS longitude,
+       k.max_severity, k.times_reported, k.times_confirmed_flooded,
+       seg.basin_risk_score, seg.min_elevation, seg.max_elevation, seg.length_m,
+       seg.is_underpass_or_ford, seg.upstream_catchment_score, seg.distance_to_coast_km,
+       seg.near_lowland_or_sabkha,
+       w.soil_moisture_m3m3, w.stored_precipitation_1h_mm, w.stored_precipitation_24h_mm
+FROM known_flood_spots k
+JOIN LATERAL (
+    SELECT s.segment_id, {_SEGMENT_TERRAIN}
+    FROM road_segments s
+    WHERE s.segment_id = k.segment_id
+       OR ST_DWithin(s.geom::geography, k.geom::geography, :snap_m)
+    ORDER BY (s.segment_id = k.segment_id) IS TRUE DESC,
+             s.geom::geography <-> k.geom::geography
+    LIMIT 1
+) seg ON TRUE
+{_STORED_WEATHER.format(t="k.last_flooded_at")}
+WHERE k.times_confirmed_flooded > 0
+   -- one of its reports earned the crowd's trust (as REPORTS_SQL), ...
+   OR EXISTS (SELECT 1 FROM flood_reports r
+              WHERE r.known_spot_id = k.spot_id
+                AND {EVIDENCE_CONFIDENCE_SQL} >= :min_confidence)
+   -- ... or its reports are gone and more than one person reported it
+   OR (k.times_reported >= 2
+       AND NOT EXISTS (SELECT 1 FROM flood_reports r WHERE r.known_spot_id = k.spot_id))
+ORDER BY k.last_flooded_at
 """
 
 # The report API's vote arithmetic (backend/app/routers/reports.py).
@@ -140,6 +188,7 @@ class RealTables:
     verifications: pd.DataFrame
     reports: pd.DataFrame
     segments: pd.DataFrame
+    known_spots: pd.DataFrame | None = None
 
 
 def load_real_tables(
@@ -184,7 +233,18 @@ def query_real_tables(
         },
     )
     seg = pd.read_sql(text(SEGMENTS_SQL), conn, params={"buffer_m": negative_buffer_m})
-    return RealTables(ver, rep, seg)
+    spots = pd.read_sql(
+        text(KNOWN_SPOTS_SQL),
+        conn,
+        params={
+            "snap_m": snap_m,
+            "initial": REPORT_INITIAL_CONFIDENCE,
+            "boost": REPORT_CONFIRM_BOOST,
+            "penalty": REPORT_DENY_PENALTY,
+            "min_confidence": min_confidence,
+        },
+    )
+    return RealTables(ver, rep, seg, spots)
 
 
 def mark_trained(database_url: str, verification_ids: list[str]) -> int:
@@ -212,7 +272,8 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
     """Hydrology-rule bootstrap data so the model works before real storms are verified.
 
     Flooding is likely when heavy rain (now and over the past day) meets a deep basin,
-    low ground and saturated soil. Steep approaches funnel runoff into the low point.
+    low ground and saturated soil, an underpass or ford, a large upstream catchment, flat
+    coastal ground or a nearby sabkha. Steep approaches funnel runoff into the low point.
     Rainfall is drawn mostly dry/light with a long tail of storms, as in real climates.
     """
     rng = np.random.default_rng(seed)
@@ -246,6 +307,22 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
         - 0.07 * (min_elev - 12)
         + 0.25 * slope_pct
     )
+    # Drainage and coastal terrain, from their own generator so the draws above are unchanged.
+    # Water collects where the road dips under something or fords a wadi, below higher
+    # ground that drains to it, on flat coastal ground that drains slowly to the sea, and
+    # beside sabkha (salt flats that hold water for days). Only rain sets them off.
+    rngt = np.random.default_rng(seed + 3)
+    underpass = rngt.uniform(0, 1, n) < 0.05
+    catchment = np.clip(rngt.beta(1.2, 4.0, n) * 100 + basin * 0.25, 0, 100)
+    coast_km = np.clip(rngt.gamma(1.4, 3.0, n), 0.05, 30)
+    sabkha = rngt.uniform(0, 1, n) < np.where(coast_km < 3, 0.25, 0.06)
+    coastal_flat = (coast_km < 2) & (relief < 1.5)
+    rain_gate = 1 - np.exp(-p3 / 5.0)  # 0 when dry, ~1 in a heavy 3 h burst
+    logit = (
+        logit
+        + rain_gate * (1.8 * underpass + 0.02 * catchment + 1.0 * sabkha + 1.2 * coastal_flat)
+        + 0.012 * earlier * (sabkha | coastal_flat)
+    )
     prob = 1 / (1 + np.exp(-logit))
     return pd.DataFrame(
         {
@@ -253,6 +330,10 @@ def synthetic_dataset(n: int = 5000, seed: int = 7) -> pd.DataFrame:
             "min_elevation": min_elev,
             "max_elevation": min_elev + relief,
             "length_m": length,
+            "is_underpass_or_ford": underpass,
+            "upstream_catchment_score": catchment,
+            "distance_to_coast_km": coast_km,
+            "near_lowland_or_sabkha": sabkha,
             "precipitation_1h_mm": p1,
             "precipitation_3h_mm": p3,
             "precipitation_24h_mm": p24,

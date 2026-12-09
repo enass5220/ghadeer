@@ -18,8 +18,9 @@ Steps:
  4. Upsert on (osm_way_id, osm_part): re-runs update rows in place and never touch
     ai_flood_probability, reports, telemetry or verifications.
  5. Optionally delete the hand-made sample segments (--replace-placeholders) and OSM rows
-    that are no longer in OSM (--prune), then link unmatched flood reports to the nearest
-    new segment.
+    that are no longer in OSM (--prune), then link unmatched flood reports and known flood
+    spots to the nearest new segment.
+ Then run scripts/enrich_terrain.py for the coastal, sabkha and catchment features.
 
 Use --no-db with --geojson out.geojson for a dry run that writes nothing to a database.
 """
@@ -59,6 +60,7 @@ from services.osm_roads import (
     priority,
     split_ways,
 )
+from services.terrain_features import RESNAP_SPOTS_SQL
 
 OVERPASS_ENDPOINTS = (
     "https://overpass-api.de/api/interpreter",
@@ -301,13 +303,16 @@ UPSERT_SQL = (
     """
 INSERT INTO road_segments (road_name, geom, elevation_profile, min_elevation, max_elevation,
                            baseline_speed_kmh, basin_risk_score, osm_way_id, osm_part, highway,
-                           osm_imported_at)
+                           highway_type, surface_type, is_underpass_or_ford, osm_imported_at)
 VALUES ($1, ST_GeomFromText($2, 4326), $3::jsonb, $4, $5, $6, COALESCE($7::numeric, 0),
-        $8, $9, $10, NOW())
+        $8, $9, $10, $10, $11, $12, NOW())
 ON CONFLICT (osm_way_id, osm_part) DO UPDATE SET
     road_name          = EXCLUDED.road_name,
     baseline_speed_kmh = EXCLUDED.baseline_speed_kmh,
     highway            = EXCLUDED.highway,
+    highway_type       = EXCLUDED.highway_type,
+    surface_type       = EXCLUDED.surface_type,
+    is_underpass_or_ford = EXCLUDED.is_underpass_or_ford,
     osm_imported_at    = EXCLUDED.osm_imported_at,
 """
     + ",\n".join(
@@ -357,6 +362,8 @@ async def upsert(conn, scored: Sequence[Scored]) -> None:
                 s.piece.osm_way_id,
                 s.piece.part,
                 s.piece.highway,
+                s.piece.surface_type,
+                s.piece.is_underpass_or_ford,
             )
             for s in scored
         ],
@@ -367,7 +374,12 @@ async def finish(
     conn, keys: Sequence[tuple[int, int]], replace: bool, prune: bool, snap_m: float
 ) -> dict[str, int]:
     """Deletes requested by flags, then link reports that lost their segment."""
-    counts = {"placeholders_deleted": 0, "stale_osm_deleted": 0, "reports_relinked": 0}
+    counts = {
+        "placeholders_deleted": 0,
+        "stale_osm_deleted": 0,
+        "reports_relinked": 0,
+        "known_spots_relinked": 0,
+    }
     async with conn.transaction():
         if replace:
             res = await conn.execute("DELETE FROM road_segments WHERE osm_way_id IS NULL")
@@ -383,6 +395,8 @@ async def finish(
             counts["stale_osm_deleted"] = int(res.split()[-1])
         res = await conn.execute(RESNAP_SQL, snap_m)
         counts["reports_relinked"] = int(res.split()[-1])
+        res = await conn.execute(RESNAP_SPOTS_SQL, snap_m)
+        counts["known_spots_relinked"] = int(res.split()[-1])
     return counts
 
 

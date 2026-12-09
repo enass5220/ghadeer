@@ -27,6 +27,8 @@ class WeatherObservation:
     precipitation_24h_mm: float | None = None
     precipitation_3h_mm: float | None = None
     precipitation_72h_mm: float | None = None
+    wind_speed_10m_kmh: float | None = None
+    wind_direction_10m_deg: float | None = None
 
     @property
     def is_raining(self) -> bool:
@@ -62,12 +64,14 @@ class RainSpan:
 async def fetch_current_weather(
     lat: float, lon: float, transport: httpx.AsyncBaseTransport | None = None
 ) -> WeatherObservation:
-    """Current precipitation (mm/h), rain, topsoil moisture and the 3 h, 24 h and 72 h
-    rainfall totals from the keyless Open-Meteo API."""
+    """Current precipitation (mm/h), rain, topsoil moisture, wind at 10 m and the 3 h, 24 h
+    and 72 h rainfall totals from the keyless Open-Meteo API. Wind is optional: a response
+    without it leaves the wind fields None."""
     params = {
         "latitude": lat,
         "longitude": lon,
-        "current": "precipitation,rain,soil_moisture_0_to_1cm",
+        "current": ("precipitation,rain,soil_moisture_0_to_1cm,wind_speed_10m,wind_direction_10m"),
+        "wind_speed_unit": "kmh",
         "hourly": "precipitation",
         "past_days": 3,
         "forecast_days": 1,
@@ -93,6 +97,8 @@ async def fetch_current_weather(
         precipitation_24h_mm=_last_hours_total(body.get("hourly"), 24),
         precipitation_3h_mm=_last_hours_total(body.get("hourly"), 3),
         precipitation_72h_mm=_last_hours_total(body.get("hourly"), 72),
+        wind_speed_10m_kmh=num("wind_speed_10m"),
+        wind_direction_10m_deg=num("wind_direction_10m"),
     )
 
 
@@ -113,19 +119,32 @@ def _last_hours_total(hourly: dict | None, hours: int) -> float | None:
     return round(sum(v or 0.0 for v in values), 2)
 
 
+def _clamp(v: float | None, lo: float, hi: float) -> float | None:
+    return None if v is None else min(max(float(v), lo), hi)
+
+
 async def store_observation(session: AsyncSession, obs: WeatherObservation) -> None:
     await session.execute(
         text(
             """
             INSERT INTO weather_observations (observed_at, latitude, longitude,
                 precipitation_mm_h, rain_mm_h, soil_moisture_m3m3, precipitation_24h_mm,
-                precipitation_3h_mm, precipitation_72h_mm, is_raining)
+                precipitation_3h_mm, precipitation_72h_mm, wind_speed_10m_kmh,
+                wind_direction_10m_deg, is_raining)
             VALUES (:observed_at, :latitude, :longitude, :precipitation_mm_h, :rain_mm_h,
                 :soil_moisture_m3m3, :precipitation_24h_mm, :precipitation_3h_mm,
-                :precipitation_72h_mm, :is_raining)
+                :precipitation_72h_mm, :wind_speed_10m_kmh, :wind_direction_10m_deg,
+                :is_raining)
             """
         ),
-        {**obs.__dict__, "is_raining": obs.is_raining},
+        {
+            **obs.__dict__,
+            "wind_speed_10m_kmh": _clamp(obs.wind_speed_10m_kmh, 0, 9999),
+            "wind_direction_10m_deg": None
+            if obs.wind_direction_10m_deg is None
+            else round(obs.wind_direction_10m_deg) % 361,
+            "is_raining": obs.is_raining,
+        },
     )
 
 
@@ -139,7 +158,8 @@ async def latest_observation(session: AsyncSession) -> dict | None:
                 SELECT observed_at, latitude, longitude, precipitation_mm_h::float,
                        rain_mm_h::float, soil_moisture_m3m3::float,
                        precipitation_24h_mm::float, precipitation_3h_mm::float,
-                       precipitation_72h_mm::float, is_raining
+                       precipitation_72h_mm::float, wind_speed_10m_kmh::float,
+                       wind_direction_10m_deg::float, is_raining
                 FROM weather_observations ORDER BY observed_at DESC LIMIT 1
                 """
                 )
