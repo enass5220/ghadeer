@@ -670,6 +670,7 @@ async def run(a: argparse.Namespace) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
+    sys.stdout.reconfigure(encoding="utf-8")  # Arabic road names on a Windows console
     a = parse_args(argv)
     sys.exit(asyncio.run(run(a)))
 

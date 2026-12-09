@@ -105,8 +105,9 @@ Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 
 `rescore_segment(session, segment_id)` samples the segment every 20 m and a 150 m ring around
 its lowest point via the Open-Meteo Elevation API, then stores the profile, min/max elevation and
-`B = clamp(20 * D + 300 * delta_h / max(L, 30 m), 0, 100)` where `D` is depression depth in metres
-(a sag about 3.5 m below its surroundings passes the 75 hazard cutoff; 30 m is the DEM resolution).
+`B = clamp(16 * D + 300 * delta_h / max(L, 30 m), 0, 100)` where `D` is depression depth in metres
+(a sag about 5 m below its surroundings passes the 75 hazard cutoff, about the deepest 1.7% of
+main roads; 30 m is the DEM resolution).
 
 The importer reads heights from Copernicus GLO-30 (30 m cells, decimal metres), free from the AWS
 open-data tiles with no key or limits (`services/elevation.py`, `Glo30`; needs `pip install rasterio`).
