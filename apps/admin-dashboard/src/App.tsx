@@ -74,7 +74,7 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
   const forceClose = async (reportId: string) => {
     try {
       await api.closeReport(reportId)
-      notify('Report archived.')
+      notify('Spot removed from the map. Its road is remembered as a known flood spot.')
       await refresh()
     } catch (e) {
       handleError(e)
@@ -165,7 +165,7 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
               </div>
               {(selected.known_flood_count ?? 0) > 0 && (
                 <p className="mb-1 text-xs font-medium text-cyan-300">
-                  Known flood spot · confirmed flooded {selected.known_flood_count}×
+                  Known flood spot · flooded {selected.known_flood_count}× before
                 </p>
               )}
               <p className="mb-3 text-xs text-slate-400">

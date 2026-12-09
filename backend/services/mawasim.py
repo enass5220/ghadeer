@@ -19,8 +19,10 @@ as retired hazards: training data and flood history, never a live alert.
 
 Votes map onto FloodGuard's own: the filer plus every Mawasim "still closed" confirmation
 count as confirmations, every "road reopened" vote as a denial. A report whose road
-Mawasim marks reopened is retired. A new confirmation on Mawasim refreshes a report the
-time decay already retired; otherwise our decay runs as for any crowd report.
+Mawasim marks reopened is retired (and stays a known flood spot on its road). A new
+confirmation on Mawasim refreshes a report, and brings back one that had retired. Once a
+report leaves Mawasim's 24-hour window it stays on our map like any crowd report: time only
+fades it to 20%, and a "cleared" from a driver or an operator retires it.
 """
 
 import logging

@@ -1,5 +1,6 @@
 import { type Hazard, type Tier, isReport } from '../lib/api'
 import { SEVERITY, SOURCE_LABEL, UNCONFIRMED_COLOR, isUnconfirmed, isUnsafeFor } from '../lib/hazards'
+import { stillThere, stillThereColor, stillThereNote } from '../lib/stillThere'
 import BottomSheet from './BottomSheet'
 
 interface Props {
@@ -12,7 +13,8 @@ interface Props {
 
 const ago = (iso: string) => {
   const m = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 60000))
-  return m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`
+  if (m < 60) return `${m} min ago`
+  return m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`
 }
 
 export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: Props) {
@@ -46,7 +48,7 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
           {p.risk_reason === 'basin'
             ? 'Chronic Basin: this road dips and floods in heavy rain.'
             : p.risk_reason === 'known_flood'
-              ? 'Known flood spot: this road has been confirmed flooded before.'
+              ? 'Known flood spot: this road has flooded before, and water here is slow to drain.'
               : 'AI Forecast: high flood risk during this rain.'}
         </p>
         <div className="flex gap-4 text-sm text-slate-500">
@@ -81,14 +83,27 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
           <dd className="font-semibold text-slate-800">{SOURCE_LABEL[p.source_type]}</dd>
         </div>
         <div className="rounded-xl bg-slate-100 p-2">
-          <dt className="text-slate-500">Confidence</dt>
-          <dd className="font-semibold text-slate-800">{Math.round(p.confidence_score)}%</dd>
+          <dt className="text-slate-500">{unconfirmed ? 'Confidence' : 'Still there'}</dt>
+          <dd className="font-semibold" style={{ color: unconfirmed ? undefined : stillThereColor(p.confidence_score) }}>
+            {stillThere(p.confidence_score)}%
+          </dd>
         </div>
         <div className="rounded-xl bg-slate-100 p-2">
-          <dt className="text-slate-500">Confirmed</dt>
-          <dd className="font-semibold text-slate-800">{ago(p.last_confirmed_at)}</dd>
+          <dt className="text-slate-500">Last seen</dt>
+          <dd className="font-semibold text-slate-800">{ago(p.last_seen_at ?? p.last_confirmed_at)}</dd>
         </div>
       </dl>
+      {!unconfirmed && (
+        <div className="mb-3">
+          <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+            <div
+              className="h-full rounded-full"
+              style={{ width: `${stillThere(p.confidence_score)}%`, background: stillThereColor(p.confidence_score) }}
+            />
+          </div>
+          <p className="mt-1 text-xs text-slate-500">{stillThereNote(p.confidence_score)}</p>
+        </div>
+      )}
       <p className={`mb-4 text-sm font-medium ${unsafe ? 'text-red-700' : 'text-emerald-700'}`}>
         {unsafe ? 'Not safe for your vehicle.' : 'Your vehicle should be able to pass with care.'}
       </p>
@@ -105,7 +120,7 @@ export default function HazardDrawer({ hazard, tier, busy, onVerify, onClose }: 
           onClick={() => onVerify('deny')}
           className="min-h-16 flex-1 rounded-2xl bg-emerald-600 text-base font-bold text-white shadow active:bg-emerald-700 disabled:opacity-50"
         >
-          Cleared (No)
+          Water Gone (No)
         </button>
       </div>
     </BottomSheet>

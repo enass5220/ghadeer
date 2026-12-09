@@ -1,5 +1,6 @@
 """Standing water that lingers after rain: 72 h rain, slow decay, re-checks, known spots."""
 
+import math
 from datetime import UTC, datetime, timedelta
 
 import httpx
@@ -13,10 +14,12 @@ from tests.test_forecast import _forecast, _hourly
 from tests.test_ml_predictor import model_dir, trained_model  # noqa: F401 - fixtures
 
 
-def test_standing_water_decays_over_days_not_hours():
-    assert decayed_confidence(100, 6, False) < 15  # a crowd report is gone in hours dry
-    assert decayed_confidence(100, 72, False, standing=True) > 15  # seen water: days
-    assert decayed_confidence(100, 100, False, standing=True) < 15
+def test_standing_water_fades_slower_than_a_crowd_report_and_never_vanishes():
+    assert decayed_confidence(100, 6, False, unconfirmed=True) < 15  # an anomaly: hours
+    crowd = decayed_confidence(100, 72, False)
+    standing = decayed_confidence(100, 72, False, standing=True)
+    assert standing > crowd > 40  # three dry days: both still clearly there
+    assert decayed_confidence(100, 24 * 60, False, standing=True) == 20  # floor, not gone
 
 
 def test_forecast_hours_carry_72h_rain_and_stay_wet_after_a_storm():
@@ -119,14 +122,13 @@ async def test_confirmed_water_survives_a_dry_day_and_returns_for_recheck(client
     now = datetime.now(UTC) + timedelta(hours=24)
     await db_session.execute(
         text(
-            "UPDATE flood_reports SET field_verified_at = NOW() - interval '24 hours' "
-            "WHERE segment_id = 4"
+            "UPDATE flood_reports SET field_verified_at = NOW() - interval '24 hours', "
+            "last_confirmed_at = NOW() - interval '24 hours' WHERE segment_id = 4"
         )
     )
-    result = await run_confidence_decay(db_session, is_raining=False, now=now)
-    assert result["deactivated"] >= 1  # unconfirmed crowd reports are gone
+    await run_confidence_decay(db_session, is_raining=False, now=now)
     rep = await _report(db_session, 4)
-    assert rep["is_active"] and rep["c"] == pytest.approx(100 * 0.6188, abs=0.5)
+    assert rep["is_active"] and rep["c"] == pytest.approx(100 * math.exp(-0.005 * 24), abs=0.5)
     o = (await client.get("/api/admin/overview", headers=ADMIN_HEADERS)).json()
     items = {
         f["properties"]["segment_id"]: f["properties"] for f in o["recheck_segments"]["features"]

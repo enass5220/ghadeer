@@ -89,8 +89,14 @@ export default function App() {
       if (!selected || selected.properties.hazard_type !== 'report') return
       setBusy(true)
       try {
-        await verifyReport(selected.properties.report_id, action)
-        setToast(action === 'confirm' ? 'Thanks for confirming.' : 'Thanks, marked as cleared.')
+        const r = await verifyReport(selected.properties.report_id, action)
+        setToast(
+          action === 'confirm'
+            ? 'Thanks for confirming.'
+            : r.is_active === false
+              ? 'Thanks. The spot is off the map, and remembered as a flood spot for future storms.'
+              : 'Thanks, noted. It leaves the map once others confirm the water is gone.',
+        )
         setSelectedId(null)
         void refresh()
       } catch {

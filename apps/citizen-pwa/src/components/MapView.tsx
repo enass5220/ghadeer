@@ -18,6 +18,7 @@ import {
   isUnsafeFor,
 } from '../lib/hazards'
 import { DEFAULT_CENTER, osmRasterStyle } from '../lib/mapStyle'
+import { type Badge, StillThereBadges, stillThereOpacity } from '../lib/stillThere'
 
 interface Props {
   hazards: Hazard[]
@@ -49,10 +50,21 @@ function styled(hazards: Hazard[], tier: Tier): FeatureCollection {
           unsafe: isUnsafeFor(h, tier),
           unconfirmed,
           color: unconfirmed ? UNCONFIRMED_COLOR : report ? SEVERITY[report.severity_level].color : '#dc2626',
+          // a spot nobody has confirmed lately dims, but stays until someone clears it
+          fade: report && !unconfirmed ? stillThereOpacity(report.confidence_score) : 1,
         },
       }
     }),
   }
+}
+
+/** "Still there" badges for flood spots someone saw (not unconfirmed machine signals). */
+function badges(hazards: Hazard[]): Badge[] {
+  return hazards.flatMap((h) =>
+    h.properties.hazard_type === 'report' && !isUnconfirmed(h.properties)
+      ? [{ id: hazardId(h), lngLat: h.geometry.coordinates as [number, number], confidence: h.properties.confidence_score }]
+      : [],
+  )
 }
 
 export default function MapView({
@@ -75,6 +87,8 @@ export default function MapView({
   const onPinMoveRef = useRef(onReportPinMove)
   onPinMoveRef.current = onReportPinMove
   const latestData = useRef<FeatureCollection>(EMPTY)
+  const latestBadges = useRef<Badge[]>([])
+  const badgeLayer = useRef<StillThereBadges | null>(null)
 
   useEffect(() => {
     if (!el.current) return
@@ -119,7 +133,7 @@ export default function MapView({
           'circle-color': ['get', 'color'],
           // Hazards beyond the vehicle's clearance are big and solid; passable ones recede.
           'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, ['case', ['get', 'unsafe'], 6, 4], 16, ['case', ['get', 'unsafe'], 15, 9]],
-          'circle-opacity': ['case', ['get', 'unsafe'], 1, 0.45],
+          'circle-opacity': ['*', ['get', 'fade'], ['case', ['get', 'unsafe'], 1, 0.45]],
           'circle-stroke-width': ['case', ['get', 'unsafe'], 3, 1.5],
           'circle-stroke-color': ['case', ['get', 'unsafe'], '#ffffff', '#e2e8f0'],
         },
@@ -162,12 +176,16 @@ export default function MapView({
       }
       ready.current = true
       ;(m.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+      badgeLayer.current = new StillThereBadges(m, (id) => onSelectRef.current(id))
+      badgeLayer.current.set(latestBadges.current)
     })
     map.current = m
     if (centerRef) centerRef.current = () => m.getCenter().toArray() as LngLat
     return () => {
       cancelAnimationFrame(raf)
       ready.current = false
+      badgeLayer.current?.clear()
+      badgeLayer.current = null
       m.remove()
     }
   }, [])
@@ -175,7 +193,9 @@ export default function MapView({
   // Hazard data
   useEffect(() => {
     latestData.current = styled(hazards, tier)
+    latestBadges.current = badges(hazards)
     if (ready.current) (map.current?.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+    badgeLayer.current?.set(latestBadges.current)
   }, [hazards, tier])
 
   // Driver position; centre on the first fix

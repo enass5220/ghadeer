@@ -18,7 +18,8 @@ FORECAST_GRACE_HOURS = 2
 # The operator's field-check list: roads from this risk (now or forecast), worst first.
 FIELD_CHECK_FROM = 0.15
 FIELD_CHECK_LIMIT = 30
-# An operator-confirmed flood comes back for a "still flooded?" check after this long.
+# A flood spot nobody has confirmed for this long comes back for a "still flooded?" check:
+# spots stay on the map until someone says the water is gone.
 RECHECK_AFTER_HOURS = 12
 # A high-probability segment leaves the "needs verification" queue for this long after a
 # field check.
@@ -40,6 +41,7 @@ async def report_features(
                    report_id::text AS report_id, segment_id, severity_level,
                    vehicle_clearance_min, confidence_score::float, source_type,
                    confirmations_count, denials_count, created_at, last_confirmed_at,
+                   GREATEST(last_confirmed_at, field_verified_at) AS last_seen_at,
                    external_place, external_url
             FROM flood_reports
             WHERE is_active AND ({where})
@@ -170,27 +172,36 @@ async def segments_needing_verification(session: AsyncSession) -> FeatureCollect
 
 
 async def recheck_segments(session: AsyncSession) -> FeatureCollection:
-    """Roads with water an operator confirmed, last confirmed RECHECK_AFTER_HOURS or more ago:
-    "still flooded?" checks, oldest first, so standing water is cleared once it drains."""
+    """Roads with a flood spot on the map that nobody has seen for RECHECK_AFTER_HOURS or more:
+    "still flooded?" checks, longest unseen first. Floodwater here rarely drains, so spots
+    stay until someone confirms them gone; this list is how an operator clears them.
+
+    A spot's last sighting is its latest confirmation (driver, Mawasim or operator).
+    Unconfirmed machine signals are left out: they are in the verification queue.
+    """
     rows = await session.execute(
         text(
-            """
+            f"""
             SELECT ST_AsGeoJSON(s.geom)::json AS geometry, s.segment_id, s.road_name,
                    s.basin_risk_score::float, s.ai_flood_probability::float,
                    s.min_elevation::float, s.max_elevation::float,
                    s.forecast_flood_probability::float, s.forecast_peak_at,
-                   s.known_flood_count, r.field_verified_at,
+                   s.known_flood_count, r.field_verified_at, r.last_seen_at,
+                   r.still_there::float AS still_there,
                    r.max_severity AS severity_level, r.reports AS active_reports
             FROM road_segments s
             JOIN (
                 SELECT segment_id, MAX(field_verified_at) AS field_verified_at,
+                       MAX(GREATEST(last_confirmed_at, field_verified_at)) AS last_seen_at,
+                       MAX(confidence_score) AS still_there,
                        MAX(severity_level) AS max_severity, COUNT(*) AS reports
                 FROM flood_reports
-                WHERE is_active AND field_verified_at IS NOT NULL
+                WHERE is_active AND segment_id IS NOT NULL
+                  AND NOT ({UNCONFIRMED_MACHINE_REPORT})
                 GROUP BY segment_id
             ) r USING (segment_id)
-            WHERE r.field_verified_at <= NOW() - make_interval(hours => :after)
-            ORDER BY r.field_verified_at
+            WHERE r.last_seen_at <= NOW() - make_interval(hours => :after)
+            ORDER BY r.last_seen_at
             """
         ),
         {"after": RECHECK_AFTER_HOURS},

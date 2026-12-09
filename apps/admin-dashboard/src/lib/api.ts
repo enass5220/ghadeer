@@ -16,14 +16,19 @@ export interface SegmentProps {
   ai_flood_probability: number
   forecast_flood_probability?: number
   forecast_peak_at?: string | null
-  /** Times an operator confirmed this road flooded: a known flood spot when > 0. */
+  /** Times this road flooded (operator checks and retired flood spots): a known flood spot when > 0. */
   known_flood_count?: number
   last_verified_at?: string | null
 }
 
-/** A road with water an operator confirmed 12+ hours ago: is it still flooded? */
+/** A road with a flood spot nobody has confirmed for 12+ hours: is it still flooded? */
 export interface RecheckProps extends SegmentProps {
-  field_verified_at: string
+  /** Last time an operator saw water here; null if only drivers or Mawasim reported it. */
+  field_verified_at: string | null
+  /** Latest sighting by anyone. */
+  last_seen_at: string
+  /** Highest "still there" percentage among the road's spots. */
+  still_there: number
   severity_level: 1 | 2 | 3
   active_reports: number
 }
@@ -53,12 +58,15 @@ export interface ReportProps {
   segment_id: number | null
   severity_level: 1 | 2 | 3
   vehicle_clearance_min: 1 | 2 | 3
+  /** "Still there" percentage: fades slowly to 20% while nobody confirms it, never to 0. */
   confidence_score: number
   source_type: SourceType
   confirmations_count: number
   denials_count: number
   created_at: string
   last_confirmed_at: string
+  /** Latest sighting by a driver, Mawasim or an operator. */
+  last_seen_at?: string | null
   /** Place name and map link of a report pulled from Mawasim. */
   external_place?: string | null
   external_url?: string | null

@@ -59,6 +59,13 @@ them in `schema_migrations` (`--status` lists them, `--seed` also loads the samp
 | `weather_observations` | One row per Open-Meteo poll; the latest fresh row decides "is it raining" |
 | `ml_models` | Retrained flood models (latest 5); the newest is restored at startup |
 
+Later migrations: `007` the rain forecast, `008` lingering floods and known flood spots, `009`
+the Mawasim feed, and `010` persistent flood spots: a spot that retires (whoever confirmed the
+water gone) is counted into its road's `known_flood_count`, once, so the road is flagged as a
+known flood spot in future storms. Unconfirmed machine signals, false alarms (cleared within
+an hour of filing with no other confirmation, or found dry by an operator within 6 hours)
+and spots an operator already counted are left out.
+
 Every geometry column has a GIST index (plus a partial GIST index on active reports).
 `database/seed_sample_data.sql` loads six illustrative road segments in Misrata, Libya
 (including a 5.7 m deep coastal-highway underpass sag and a wadi ford), seven reports, an hour of telemetry showing a slowdown at the underpass, and
@@ -90,7 +97,7 @@ Set `ADMIN_API_KEY` in `.env`; with it empty every admin request is refused.
 | --- | --- | --- |
 | Weather poll | 15 min | Open-Meteo precipitation, rain and soil moisture at the city centre; `is_raining = precipitation > 0` |
 | Traffic anomaly detector | 5 min, only while raining | Segment speed over the last 10 min at most 15% of baseline, at least 3 pings, no active report: adds a `traffic_anomaly` report (severity 2, confidence 55) |
-| Confidence decay | 15 min | `C = C0 * e^(-lambda * t)`, lambda 0.05 raining / 0.35 dry; reports below 15 close |
+| "Still there" decay | 15 min | Flood spots stay on the map until someone confirms the water gone (a driver's "water gone" votes, an operator's dry check or removal, or Mawasim's "road reopened"). Time only dims them: `C = C0 * e^(-lambda * t)`, lambda 0.002 raining / 0.01 dry (0.001 / 0.005 for water an operator saw), never below 20%. Unconfirmed traffic anomalies keep the fast 0.05 / 0.35 and close below 15 |
 | Forecast flood risk | 60 min, and at startup | Open-Meteo hourly rain + soil moisture for the next 24 h; the model scores every segment on each wet hour and keeps its worst (`forecast_flood_probability`, `forecast_peak_at`) |
 | Auto-retrain | 60 min | Not raining, no rain in the next 3 h, at least 3 new field checks, last training 12+ h ago: retrain, store the model, rescore the forecast |
 
@@ -121,9 +128,9 @@ python build_dataset.py --bootstrap-synthetic --database-url "$DATABASE_URL"  # 
   - operator field verifications (flooded or clear);
   - citizen crowd reports, active or already retired, whose vote-based confidence is at
     least 60 (filed at 75, +15 per confirmation, -25 per denial) and that no operator marked a
-    false alarm. The stored `confidence_score` is not used for this: decay drives it to ~0
-    within hours of the rain stopping, which means the water has gone, not that the report
-    was wrong. Each report is matched to its road (or the nearest within 100 m);
+    false alarm. The stored `confidence_score` (the "still there" percentage) is not used
+    for this: it fades while nobody checks a spot, which says nothing about whether the
+    report was right. Each report is matched to its road (or the nearest within 100 m);
   - 4 hard negatives per flood: random roads with no flood evidence, under the same rain.
   Each flood gets the rain of its own hour from Open-Meteo's free history APIs
   (`floodml/weather_history.py`), falling back to the nearest stored weather poll. Real rows
@@ -183,7 +190,8 @@ keeps the Misrata ones, and locates each from its coordinates or its Google Maps
 `maps.app.goo.gl` links are resolved once, by following their redirect). Each becomes a
 `flood_reports` row with `source_type = 'external_feed'`, snapped to the nearest road, and
 later syncs update the same row: Mawasim confirmations count as confirmations, "road
-reopened" votes as denials, and a road Mawasim marks reopened is retired. Reports of water on
+reopened" votes as denials, and a road Mawasim marks reopened is retired. A report that
+leaves Mawasim's 24-hour window stays on the map like any flood spot until someone clears it. Reports of water on
 a road (not drainage complaints) also train the flood model like citizen reports. Turn it off
 with `MAWASIM_ENABLED=false`. See `backend/services/mawasim.py`.
 
