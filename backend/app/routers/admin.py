@@ -34,7 +34,7 @@ from app.schemas import (
     VerificationPage,
 )
 from app.security import require_admin_key
-from services import ml_predictor, scheduler
+from services import mawasim, ml_predictor, scheduler
 from services.weather import latest_forecast, latest_observation
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin_key)])
@@ -120,6 +120,19 @@ async def refresh_forecast(session: AsyncSession = Depends(get_session)) -> Fore
     status = forecast_status(await latest_forecast(session))
     assert status is not None
     return status
+
+
+@router.post("/mawasim/backfill")
+async def mawasim_backfill(
+    days: float = Query(60, gt=1, le=365), session: AsyncSession = Depends(get_session)
+) -> dict[str, int]:
+    """Load older Mawasim reports (up to `days` back) as past, inactive hazards."""
+    try:
+        result = await mawasim.run_backfill(session, days)
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        raise HTTPException(502, detail=f"Mawasim unavailable: {exc}") from exc
+    await session.commit()
+    return result.as_dict()
 
 
 @router.get("/model", response_model=ModelInfo)

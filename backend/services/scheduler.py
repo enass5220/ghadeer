@@ -15,7 +15,8 @@
    predates a feature change), retrain the model,
    store it, and rescore the forecast. At most once per AUTO_RETRAIN_MIN_HOURS_BETWEEN.
 2d. sync_mawasim (every 5 min, and at startup): Misrata flood reports from the Mawasim
-   citizen site become 'external_feed' flood reports (services/mawasim.py).
+   citizen site become 'external_feed' flood reports (services/mawasim.py). Once at startup,
+   older reports (MAWASIM_BACKFILL_DAYS) are loaded as past, inactive hazards.
 3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
    raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
    time decays at the rate of the weather during it, not the weather now. A free host
@@ -487,6 +488,18 @@ async def mawasim_job() -> None:
     log.info("Mawasim sync: %s", result.as_dict())
 
 
+async def mawasim_backfill_job() -> None:
+    days = get_settings().mawasim_backfill_days
+    try:
+        async with SessionLocal() as session:
+            result = await mawasim.run_backfill(session, days)
+            await session.commit()
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        log.warning("Mawasim backfill failed: %s", exc)
+        return
+    log.info("Mawasim backfill (%s days): %s", days, result.as_dict())
+
+
 def build_scheduler() -> AsyncIOScheduler:
     s = get_settings()
     scheduler = AsyncIOScheduler(timezone="UTC")
@@ -517,6 +530,8 @@ def build_scheduler() -> AsyncIOScheduler:
             id="sync_mawasim",
             next_run_time=datetime.now(UTC),
         )
+        if s.mawasim_backfill_days > 0:  # once per start; stored reports are skipped
+            scheduler.add_job(mawasim_backfill_job, "date", id="mawasim_backfill")
     if s.auto_retrain_enabled:
         scheduler.add_job(auto_retrain_job, "interval", minutes=60, id="auto_retrain")
     return scheduler
