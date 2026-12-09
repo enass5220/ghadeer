@@ -5,7 +5,7 @@ const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 
 export type Severity = 1 | 2 | 3
 export type Tier = 1 | 2 | 3
-export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction'
+export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction' | 'external_feed'
 
 export interface ReportHazardProps {
   hazard_type: 'report'

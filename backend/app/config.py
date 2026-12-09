@@ -38,6 +38,15 @@ class Settings(BaseSettings):
     # A weather observation older than this no longer counts as "currently raining".
     weather_stale_minutes: int = 45
 
+    # Flood reports from Mawasim (mawasim-ly.netlify.app), read with its owner's agreement.
+    mawasim_enabled: bool = True
+    mawasim_poll_minutes: int = 5
+    mawasim_firestore_project: str = "mawasim-ly"
+    # Optional: the site's public Firebase web key. Not needed while its reads are public.
+    mawasim_firestore_api_key: str = ""
+    # Reports located farther than this from the city centre are ignored.
+    mawasim_max_distance_km: float = 40.0
+
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
     # The ml-pipeline project: train_model.py is run from here on retrain.

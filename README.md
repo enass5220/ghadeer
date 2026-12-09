@@ -174,6 +174,19 @@ npm run build                             # type-checks and builds both apps
 npm test -w apps/citizen-pwa              # geofence, tier and offline-cache logic
 ```
 
+## External reports: Mawasim
+
+[Mawasim](https://mawasim-ly.netlify.app/) is a free Libyan citizen flood site; its owner
+agreed to FloodGuard reading its reports. Every 5 minutes (`MAWASIM_POLL_MINUTES`) the
+scheduler reads its last 24 hours of reports (the same public Firestore query its page runs),
+keeps the Misrata ones, and locates each from its coordinates or its Google Maps link (short
+`maps.app.goo.gl` links are resolved once, by following their redirect). Each becomes a
+`flood_reports` row with `source_type = 'external_feed'`, snapped to the nearest road, and
+later syncs update the same row: Mawasim confirmations count as confirmations, "road
+reopened" votes as denials, and a road Mawasim marks reopened is retired. Reports of water on
+a road (not drainage complaints) also train the flood model like citizen reports. Turn it off
+with `MAWASIM_ENABLED=false`. See `backend/services/mawasim.py`.
+
 ## Deploying for $0
 
 [DEPLOY.md](DEPLOY.md) walks through Supabase or Neon (PostGIS), Render (the API in

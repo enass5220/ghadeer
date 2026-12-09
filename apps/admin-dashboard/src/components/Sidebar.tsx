@@ -301,6 +301,14 @@ function ReportCard({ r, road, highlighted, onLocate, onVerify, canVerify, onClo
       <div className="mb-1 h-1.5 w-full overflow-hidden rounded bg-slate-700" title={`Confidence ${Math.round(r.confidence_score)}%`}>
         <div className="h-full bg-blue-500" style={{ width: `${r.confidence_score}%` }} />
       </div>
+      {r.external_place && (
+        <p className="mb-1 text-xs text-slate-300" dir="auto">
+          {r.external_place}
+          {r.external_url && (
+            <> · <a className="text-blue-400 underline" href={r.external_url} target="_blank" rel="noreferrer">map link</a></>
+          )}
+        </p>
+      )}
       <p className="text-xs text-slate-400">
         Confidence {Math.round(r.confidence_score)}% · {r.confirmations_count} confirmed · {r.denials_count} denied
       </p>

@@ -4,7 +4,7 @@ import type { FeatureCollection, LineString, Point } from 'geojson'
 const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 const KEY_STORAGE = 'fg.adminKey'
 
-export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction'
+export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction' | 'external_feed'
 
 export interface SegmentProps {
   segment_id: number
@@ -59,6 +59,9 @@ export interface ReportProps {
   denials_count: number
   created_at: string
   last_confirmed_at: string
+  /** Place name and map link of a report pulled from Mawasim. */
+  external_place?: string | null
+  external_url?: string | null
 }
 
 export interface Verification {

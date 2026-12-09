@@ -53,7 +53,7 @@ EVIDENCE_CONFIDENCE_SQL = """LEAST(100, GREATEST(0,
         - :penalty * r.denials_count))"""
 
 # Citizen flood reports as positive examples. A report is used, active or retired, when
-#  * it is a crowd report whose vote-based confidence is at least :min_confidence,
+#  * it is a crowd report (or a Mawasim report of water on a road) whose vote-based confidence is at least :min_confidence,
 #  * no operator verification is linked to it, or checked its road within 6 hours of it: a
 #    false alarm verdict refutes the report, and a confirmed one already records the same
 #    flood (that verification row is used instead, so the flood is not counted twice).
@@ -77,7 +77,9 @@ JOIN LATERAL (
     LIMIT 1
 ) seg ON TRUE
 {_STORED_WEATHER.format(t="r.created_at")}
-WHERE r.source_type = 'crowd_report'
+WHERE (r.source_type = 'crowd_report'
+       -- Mawasim citizen reports of water on the road (not drainage complaints)
+       OR (r.source_type = 'external_feed' AND r.external_kind IS DISTINCT FROM 'drain'))
   AND {EVIDENCE_CONFIDENCE_SQL} >= :min_confidence
   AND NOT EXISTS (
       SELECT 1 FROM ai_field_verifications v

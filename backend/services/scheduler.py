@@ -14,6 +14,8 @@
    and at least AUTO_RETRAIN_MIN_SAMPLES new field checks are queued (or the stored model
    predates a feature change), retrain the model,
    store it, and rescore the forecast. At most once per AUTO_RETRAIN_MIN_HOURS_BETWEEN.
+2d. sync_mawasim (every 5 min, and at startup): Misrata flood reports from the Mawasim
+   citizen site become 'external_feed' flood reports (services/mawasim.py).
 3. decay_confidence (every 15 min): C(t) = C0 * e^(-lambda * t), lambda = 0.05 while
    raining and 0.35 when dry; reports below 15 confidence are deactivated. Each stretch of
    time decays at the rate of the weather during it, not the weather now. A free host
@@ -38,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import SessionLocal
-from services import ml_predictor, weather
+from services import mawasim, ml_predictor, weather
 
 log = logging.getLogger("floodguard.scheduler")
 
@@ -474,6 +476,17 @@ async def auto_retrain_job() -> None:
         await forecast_job()  # rescore the forecast with the new model
 
 
+async def mawasim_job() -> None:
+    try:
+        async with SessionLocal() as session:
+            result = await mawasim.run_sync(session)
+            await session.commit()
+    except (httpx.HTTPError, KeyError, ValueError, TypeError) as exc:
+        log.warning("Mawasim sync failed: %s", exc)
+        return
+    log.info("Mawasim sync: %s", result.as_dict())
+
+
 def build_scheduler() -> AsyncIOScheduler:
     s = get_settings()
     scheduler = AsyncIOScheduler(timezone="UTC")
@@ -496,6 +509,14 @@ def build_scheduler() -> AsyncIOScheduler:
         # a free host sleeps between visits: score the forecast as soon as it wakes
         next_run_time=datetime.now(UTC),
     )
+    if s.mawasim_enabled:
+        scheduler.add_job(
+            mawasim_job,
+            "interval",
+            minutes=s.mawasim_poll_minutes,
+            id="sync_mawasim",
+            next_run_time=datetime.now(UTC),
+        )
     if s.auto_retrain_enabled:
         scheduler.add_job(auto_retrain_job, "interval", minutes=60, id="auto_retrain")
     return scheduler

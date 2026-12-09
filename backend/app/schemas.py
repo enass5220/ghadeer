@@ -4,7 +4,9 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-SourceType = Literal["crowd_report", "traffic_anomaly", "historical_basin", "ai_prediction"]
+SourceType = Literal[
+    "crowd_report", "traffic_anomaly", "historical_basin", "ai_prediction", "external_feed"
+]
 
 
 class Feature(BaseModel):
