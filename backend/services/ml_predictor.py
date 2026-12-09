@@ -34,7 +34,9 @@ log = logging.getLogger("floodguard.ml")
 SEGMENT_FEATURES_SQL = """
 SELECT segment_id, basin_risk_score::float AS basin_risk_score,
        min_elevation::float AS min_elevation, max_elevation::float AS max_elevation,
-       ST_Length(geom::geography) AS length_m
+       ST_Length(geom::geography) AS length_m,
+       is_underpass_or_ford, upstream_catchment_score::float AS upstream_catchment_score,
+       distance_to_coast_km::float AS distance_to_coast_km, near_lowland_or_sabkha
 FROM road_segments
 """
 

@@ -187,6 +187,33 @@ python -m scripts.import_osm_roads --help                  # bbox, road classes,
 
 From the repository root, `python scripts/import_osm_roads.py ...` runs the same importer.
 
+### Terrain, drainage and coastal features
+
+After the roads are in, [`backend/scripts/enrich_terrain.py`](backend/scripts/enrich_terrain.py)
+adds the flood model's drainage and coastal features (migration 011), all from free sources.
+The GitHub Action runs it after every `import`; from your computer:
+
+```bash
+cd backend
+python -m scripts.enrich_terrain                 # Overpass + cached Open-Meteo elevations
+python -m scripts.enrich_terrain --offline       # no Open-Meteo calls; use the cache as it is
+python -m scripts.enrich_terrain --overpass-file saved.json   # no Overpass call either
+```
+
+It fills, on every road segment:
+
+| Column | From |
+|---|---|
+| `highway_type`, `surface_type` | OSM `highway`, `surface` (normalised: asphalt, concrete, paved, unpaved, gravel, sand) |
+| `is_underpass_or_ford` | OSM `tunnel`, `layer < 0`, `ford=yes` on the road or a ford node on it |
+| `distance_to_coast_km` | PostGIS distance to the nearest OSM `natural=coastline` |
+| `near_lowland_or_sabkha` | within 500 m of a sabkha (`wetland=saltmarsh/tidalflat`, `landuse=salt_pond`, or a wetland named sabkha/سبخة), other wetland, or `landuse=basin` |
+| `upstream_catchment_score` | 0-100: the average slope from the Open-Meteo DEM cells within 250 m down to the road's lowest point (2% saturates) |
+
+The coastline and wet-ground polygons are kept in `coastal_features`. Re-running recomputes
+everything in place. If Overpass is down, it keeps the stored features and recomputes the rest.
+Then retrain the model (dashboard > Retrain, or wait for the automatic retrain).
+
 Keep `SEED_SAMPLE_DATA=false` on Render afterwards, or the next deploy re-adds the sample roads.
 
 ---

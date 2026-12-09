@@ -207,3 +207,43 @@ async def recheck_segments(session: AsyncSession) -> FeatureCollection:
         {"after": RECHECK_AFTER_HOURS},
     )
     return rows_to_feature_collection(rows.mappings())
+
+
+# A known flood spot counts as flooded now when an active, seen report (not an unconfirmed
+# machine signal) sits within this distance of it, or is linked to it.
+KNOWN_SPOT_ACTIVE_WITHIN_M = 50
+
+
+async def known_spot_features(
+    session: AsyncSession, include_notes: bool = False, limit: int = 2000
+) -> FeatureCollection:
+    """Every known flood spot (migration 011): places people reported or operators confirmed
+    flooded, kept after the reports are cleared. `active_now` says whether water is on the
+    live map there right now; cleared spots are historical reference markers.
+    Notes are operator and citizen free text, so only the admin feed includes them.
+    """
+    notes = "k.notes," if include_notes else ""
+    rows = await session.execute(
+        text(
+            f"""
+            SELECT ST_AsGeoJSON(k.geom)::json AS geometry, 'known_spot' AS hazard_type,
+                   k.spot_id::text AS spot_id, k.segment_id, s.road_name, k.max_severity,
+                   k.times_reported, k.times_confirmed_flooded, k.last_reported_at,
+                   k.last_confirmed_flooded_at, k.last_flooded_at, k.created_at, {notes}
+                   s.distance_to_coast_km::float AS distance_to_coast_km,
+                   s.near_lowland_or_sabkha, s.is_underpass_or_ford,
+                   EXISTS (
+                       SELECT 1 FROM flood_reports r
+                       WHERE r.is_active AND NOT ({UNCONFIRMED_MACHINE_REPORT})
+                         AND (r.known_spot_id = k.spot_id
+                              OR ST_DWithin(r.geom::geography, k.geom::geography, :near))
+                   ) AS active_now
+            FROM known_flood_spots k
+            LEFT JOIN road_segments s USING (segment_id)
+            ORDER BY k.last_flooded_at DESC
+            LIMIT :limit
+            """
+        ),
+        {"near": KNOWN_SPOT_ACTIVE_WITHIN_M, "limit": limit},
+    )
+    return rows_to_feature_collection(rows.mappings())

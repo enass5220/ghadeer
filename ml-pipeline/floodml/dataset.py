@@ -3,6 +3,9 @@
 Real rows (sample_weight = REAL_WEIGHT, 5.0 by default):
   * source "verified":      operator field verifications, flooded or clear.
   * source "crowd_report":  trusted citizen flood reports, label 1 (see data.REPORTS_SQL).
+  * source "known_spot":    known flood spots (migration 011) on roads no row above records
+                            flooded, label 1, at the last time water was seen there: places
+                            whose reports were cleared or deleted still teach the model.
   * source "hard_negative": for every positive above, NEGATIVES_PER_POSITIVE random road
                             segments with no flood evidence, label 0, under the same rain.
                             They teach the model that the storm alone did not flood every
@@ -35,10 +38,20 @@ OUTPUT_COLUMNS = [
     "sample_weight",
     "verification_id",
     "report_id",
+    "spot_id",
     "segment_id",
     "event_at",
 ]
-_TERRAIN_INPUTS = ["basin_risk_score", "min_elevation", "max_elevation", "length_m"]
+_TERRAIN_INPUTS = [
+    "basin_risk_score",
+    "min_elevation",
+    "max_elevation",
+    "length_m",
+    "is_underpass_or_ford",
+    "upstream_catchment_score",
+    "distance_to_coast_km",
+    "near_lowland_or_sabkha",
+]
 
 
 def real_rows(
@@ -74,6 +87,15 @@ def real_rows(
             if stored is not None:
                 rep[c] = rep.get(c, pd.Series(np.nan, index=rep.index)).fillna(stored)
         frames.append(rep)
+    spots = known_spot_rows(tables.known_spots, frames)
+    if not spots.empty:
+        if fetch_weather is not None:
+            spots = apply_backfill(spots, fetch=fetch_weather)
+        for c in ("precipitation_1h_mm", "precipitation_24h_mm"):
+            stored = spots.get(f"stored_{c}")
+            if stored is not None:
+                spots[c] = spots.get(c, pd.Series(np.nan, index=spots.index)).fillna(stored)
+        frames.append(spots)
     if not frames:
         return pd.DataFrame()
     real = pd.concat(frames, ignore_index=True)
@@ -91,6 +113,22 @@ def real_rows(
         real = real[~missing].reset_index(drop=True)
     negatives = hard_negatives(real, tables.segments, negatives_per_positive, seed)
     return pd.concat([real, negatives], ignore_index=True)
+
+
+def known_spot_rows(spots: pd.DataFrame | None, frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """Positives from known flood spots whose road no verification or report row in `frames`
+    already records flooded (one flood is never counted twice). One row per road."""
+    if spots is None or spots.empty:
+        return pd.DataFrame()
+    flooded = set()
+    for f in frames:
+        if "segment_id" in f and LABEL_COLUMN in f:
+            flooded |= set(f.loc[f[LABEL_COLUMN].astype(bool), "segment_id"].dropna().astype(int))
+    out = spots[~spots["segment_id"].astype(int).isin(flooded)]
+    out = out.sort_values("event_at").drop_duplicates("segment_id", keep="last").copy()
+    out["source"] = "known_spot"
+    out[LABEL_COLUMN] = True
+    return out.reset_index(drop=True)
 
 
 def hard_negatives(
@@ -124,7 +162,7 @@ def hard_negatives(
         for k, seg_idx in enumerate(picks):
             pos = group.iloc[k // per_positive]
             seg = pool.iloc[int(seg_idx)]
-            row = {c: seg[c] for c in _TERRAIN_INPUTS}
+            row = {c: seg.get(c) for c in _TERRAIN_INPUTS}
             row.update({c: pos.get(c) for c in WEATHER_COLUMNS})
             row.update(
                 segment_id=int(seg["segment_id"]),

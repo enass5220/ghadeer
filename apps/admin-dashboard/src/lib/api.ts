@@ -72,6 +72,26 @@ export interface ReportProps {
   external_url?: string | null
 }
 
+/** A place people reported or operators confirmed flooded, kept after its reports are cleared. */
+export interface KnownSpotProps {
+  spot_id: string
+  segment_id: number | null
+  road_name: string | null
+  max_severity: 1 | 2 | 3
+  times_reported: number
+  times_confirmed_flooded: number
+  last_reported_at: string
+  last_confirmed_flooded_at: string | null
+  last_flooded_at: string
+  created_at: string
+  notes?: string | null
+  distance_to_coast_km: number | null
+  near_lowland_or_sabkha: boolean | null
+  is_underpass_or_ford: boolean | null
+  /** Water on the live map here right now. */
+  active_now: boolean
+}
+
 export interface Verification {
   verification_id: string
   segment_id: number | null
@@ -92,6 +112,8 @@ export interface WeatherStatus {
   precipitation_24h_mm: number | null
   rain_mm_h: number | null
   soil_moisture_m3m3: number | null
+  wind_speed_10m_kmh?: number | null
+  wind_direction_10m_deg?: number | null
   is_raining: boolean
   is_stale: boolean
 }
@@ -123,6 +145,7 @@ export type Segments = FeatureCollection<LineString, SegmentProps>
 export type Reports = FeatureCollection<Point, ReportProps>
 export type FieldChecks = FeatureCollection<LineString, FieldCheckProps>
 export type Rechecks = FeatureCollection<LineString, RecheckProps>
+export type KnownSpots = FeatureCollection<Point, KnownSpotProps>
 
 export interface Overview {
   weather: WeatherStatus | null
@@ -135,6 +158,8 @@ export interface Overview {
   forecast: ForecastStatus | null
   field_check_segments: FieldChecks
   recheck_segments: Rechecks
+  /** Every known flood spot, cleared or not (reference layer). Absent from older backends. */
+  known_spots?: KnownSpots
   recent_verifications: Verification[]
   model: ModelInfo
 }

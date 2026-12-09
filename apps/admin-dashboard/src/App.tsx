@@ -26,7 +26,7 @@ function CommandCenter({ onLock }: { onLock: (notice?: string | null) => void })
   const onUnauthorized = useCallback(() => onLock('Your access key is no longer accepted.'), [onLock])
   const { overview, segments, error, refresh } = useCommandData(onUnauthorized)
 
-  const [layers, setLayers] = useState<Layers>({ reports: true, anomalies: true, forecast: true, ai: false, basins: true })
+  const [layers, setLayers] = useState<Layers>({ reports: true, anomalies: true, forecast: true, ai: false, basins: true, known: true })
   const [tab, setTab] = useState<Tab>('checks')
   const [verifyTarget, setVerifyTarget] = useState<VerifyTarget | null>(null)
   const [selectedSegmentId, setSelectedSegmentId] = useState<{ id: number; reportId?: string } | null>(null)

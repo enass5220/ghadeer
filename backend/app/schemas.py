@@ -84,6 +84,8 @@ class WeatherStatus(BaseModel):
     precipitation_24h_mm: float | None = None
     precipitation_3h_mm: float | None = None
     precipitation_72h_mm: float | None = None
+    wind_speed_10m_kmh: float | None = None
+    wind_direction_10m_deg: float | None = None
     is_raining: bool
     is_stale: bool
 
@@ -168,6 +170,11 @@ class AdminOverview(BaseModel):
     needs_verification_segments: FeatureCollection = Field(
         description="AI probability >= 0.70 and no field check in the last 6 hours"
     )
+    known_spots: FeatureCollection = Field(
+        default_factory=lambda: FeatureCollection(features=[]),
+        description="Every place people reported or operators confirmed flooded, kept after "
+        "the reports are cleared (reference layer)",
+    )
     recent_verifications: list[VerificationOut]
     model: ModelInfo
 
@@ -203,3 +210,5 @@ class FieldVerifyOut(BaseModel):
     verification: VerificationOut
     updated_report_ids: list[uuid.UUID]
     closed_report_ids: list[uuid.UUID]
+    # the permanent known flood spot a "flooded" check was recorded into (migration 011)
+    known_spot_id: uuid.UUID | None = None

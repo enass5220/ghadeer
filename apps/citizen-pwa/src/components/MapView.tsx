@@ -7,7 +7,7 @@ import {
   NavigationControl,
 } from 'maplibre-gl'
 import { type RefObject, useEffect, useRef } from 'react'
-import type { Hazard, Tier } from '../lib/api'
+import type { Hazard, KnownSpots, Tier } from '../lib/api'
 import type { LngLat } from '../lib/geo'
 import {
   SEVERITY,
@@ -31,6 +31,8 @@ interface Props {
   followToken: number
   /** Filled with a function returning the current map centre. */
   centerRef?: RefObject<(() => LngLat) | null>
+  /** Past flood spots shown as faint reference rings; null hides the layer. */
+  knownSpots?: KnownSpots | null
 }
 
 const EMPTY: FeatureCollection = { type: 'FeatureCollection', features: [] }
@@ -76,6 +78,7 @@ export default function MapView({
   onSelect,
   followToken,
   centerRef,
+  knownSpots = null,
 }: Props) {
   const el = useRef<HTMLDivElement>(null)
   const map = useRef<MLMap | null>(null)
@@ -89,6 +92,7 @@ export default function MapView({
   const latestData = useRef<FeatureCollection>(EMPTY)
   const latestBadges = useRef<Badge[]>([])
   const badgeLayer = useRef<StillThereBadges | null>(null)
+  const latestKnown = useRef<FeatureCollection>(EMPTY)
 
   useEffect(() => {
     if (!el.current) return
@@ -105,6 +109,22 @@ export default function MapView({
     m.on('load', () => {
       m.addSource('hazards', { type: 'geojson', data: latestData.current })
       m.addSource('me', { type: 'geojson', data: EMPTY })
+      m.addSource('known', { type: 'geojson', data: latestKnown.current })
+
+      // Past flood spots (optional): faint teal rings under everything else, for reference only.
+      m.addLayer({
+        id: 'known-spots',
+        type: 'circle',
+        source: 'known',
+        paint: {
+          'circle-radius': ['interpolate', ['linear'], ['zoom'], 11, 4, 16, 11],
+          'circle-color': '#5eead4',
+          'circle-opacity': 0.15,
+          'circle-stroke-color': '#0d9488',
+          'circle-stroke-width': 2,
+          'circle-stroke-opacity': 0.8,
+        },
+      })
 
       // Flood-prone road segments (shown while raining, offline in a storm, or forecast).
       m.addLayer({
@@ -176,6 +196,7 @@ export default function MapView({
       }
       ready.current = true
       ;(m.getSource('hazards') as GeoJSONSource).setData(latestData.current)
+      ;(m.getSource('known') as GeoJSONSource).setData(latestKnown.current)
       badgeLayer.current = new StillThereBadges(m, (id) => onSelectRef.current(id))
       badgeLayer.current.set(latestBadges.current)
     })
@@ -197,6 +218,12 @@ export default function MapView({
     if (ready.current) (map.current?.getSource('hazards') as GeoJSONSource).setData(latestData.current)
     badgeLayer.current?.set(latestBadges.current)
   }, [hazards, tier])
+
+  // Past flood spots layer
+  useEffect(() => {
+    latestKnown.current = knownSpots ?? EMPTY
+    if (ready.current) (map.current?.getSource('known') as GeoJSONSource | undefined)?.setData(latestKnown.current)
+  }, [knownSpots])
 
   // Driver position; centre on the first fix
   useEffect(() => {

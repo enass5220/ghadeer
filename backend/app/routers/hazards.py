@@ -2,8 +2,8 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_session
-from app.queries import report_features, risky_segment_features
-from app.schemas import HazardCollection
+from app.queries import known_spot_features, report_features, risky_segment_features
+from app.schemas import FeatureCollection, HazardCollection
 from services.weather import is_raining_now
 
 router = APIRouter(prefix="/hazards", tags=["hazards"])
@@ -35,3 +35,12 @@ async def active_hazards(
     raining = await is_raining_now(session)
     features = reports.features + (await risky_segment_features(session, raining)).features
     return HazardCollection(features=features, is_raining=raining)
+
+
+@router.get("/known-spots", response_model=FeatureCollection)
+async def known_spots(session: AsyncSession = Depends(get_session)) -> FeatureCollection:
+    """Every place people reported or operators confirmed flooded, kept for good after the
+    reports are cleared: a reference layer for the map. Each point has max_severity,
+    times_reported, times_confirmed_flooded, last_flooded_at and active_now (water on the
+    live map there right now)."""
+    return await known_spot_features(session)

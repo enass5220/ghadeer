@@ -8,7 +8,8 @@ Pure functions only (no network, no database), so the importer's logic is unit-t
   long pieces into equal parts no longer than ``max_length_m``. Each piece is keyed by
   ``(osm_way_id, part)``, which stays stable between runs while the way is unchanged in OSM,
   so re-running the import updates rows in place instead of duplicating them.
-* ``baseline_speed`` / ``road_label``: column values derived from OSM tags.
+* ``baseline_speed`` / ``road_label``: column values derived from OSM tags (surface and
+  underpass/ford come from ``services.terrain_features.road_attributes``).
 """
 
 import math
@@ -18,6 +19,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from services.elevation import LonLat, haversine_m
+from services.terrain_features import road_attributes
 
 # Misrata, Libya: the city, the port at Qasr Ahmed and the coastal highway approaches.
 # (south, west, north, east)
@@ -85,6 +87,8 @@ class RoadPiece:
     road_name: str
     baseline_speed_kmh: float
     coords: tuple[LonLat, ...]
+    surface_type: str | None = None
+    is_underpass_or_ford: bool = False
 
     @property
     def length_m(self) -> float:
@@ -231,6 +235,7 @@ def split_ways(
                 runs.append([way.coords[i]])
         part = 0
         name, speed = road_label(way.tags), baseline_speed(way.tags)
+        attrs = road_attributes(way.tags)
         for run in runs:
             length = line_length_m(run)
             if length < MIN_SEGMENT_M:
@@ -244,6 +249,8 @@ def split_ways(
                         road_name=name,
                         baseline_speed_kmh=speed,
                         coords=tuple(piece),
+                        surface_type=attrs.surface_type,
+                        is_underpass_or_ford=attrs.is_underpass_or_ford,
                     )
                 )
                 part += 1

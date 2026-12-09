@@ -110,6 +110,20 @@ its lowest point via the Open-Meteo Elevation API, then stores the profile, min/
 
 `backend/scripts/import_osm_roads.py` loads the real road network from OpenStreetMap and
 scores every segment the same way, in bulk; see DEPLOY.md, "Real roads from OpenStreetMap".
+`backend/scripts/enrich_terrain.py` then adds underpass/ford, surface, upstream catchment,
+distance to the coast and nearness to sabkha/wetland for every segment (DEPLOY.md, "Terrain,
+drainage and coastal features").
+
+### Known flood spots (`known_flood_spots`, migration 011)
+
+Every place a driver or Mawasim reported water, or an operator confirmed flooded, is recorded
+for good: same road or within 50 m updates one spot (`times_reported`,
+`times_confirmed_flooded`, `max_severity`, `last_flooded_at`). Clearing a report only takes it
+off the live map. Human reports are never retired by the decay job; only a clear does that.
+`GET /api/hazards/known-spots` serves them (the admin overview and `/api/admin/known-spots`
+add notes); both apps can show them as a reference layer, and the ML dataset uses corroborated
+spots on roads with no other flood record as positives and never samples a road near one as a
+"no flood" example.
 
 ## ML pipeline
 
