@@ -20,6 +20,7 @@ export const SOURCE_LABEL: Record<SourceType, string> = {
   traffic_anomaly: 'Traffic Anomaly',
   ai_prediction: 'AI Forecast',
   historical_basin: 'Chronic Basin',
+  external_feed: 'Mawasim',
 }
 
 /**

@@ -11,6 +11,7 @@ export const SOURCE_LABEL: Record<SourceType, string> = {
   traffic_anomaly: 'Traffic anomaly',
   historical_basin: 'Chronic basin',
   ai_prediction: 'AI forecast',
+  external_feed: 'Mawasim',
 }
 
 export function ago(iso: string | null | undefined): string {

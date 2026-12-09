@@ -39,7 +39,8 @@ async def report_features(
             SELECT ST_AsGeoJSON(geom)::json AS geometry, 'report' AS hazard_type,
                    report_id::text AS report_id, segment_id, severity_level,
                    vehicle_clearance_min, confidence_score::float, source_type,
-                   confirmations_count, denials_count, created_at, last_confirmed_at
+                   confirmations_count, denials_count, created_at, last_confirmed_at,
+                   external_place, external_url
             FROM flood_reports
             WHERE is_active AND ({where})
             ORDER BY severity_level DESC, confidence_score DESC
