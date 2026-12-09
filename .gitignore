@@ -13,3 +13,6 @@ __pycache__/
 ml-pipeline/models/*.json
 ml-pipeline/data/
 .DS_Store
+
+# research evaluation data (per-storm CSVs hold report locations; see docs/research)
+research-data/

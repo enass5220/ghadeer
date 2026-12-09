@@ -117,6 +117,29 @@ async def test_storm_forecast_scores_roads_before_the_rain(trained_model, db_ses
     assert stored["wet_hours"] >= 3
 
 
+async def test_storm_forecast_snapshot_once_an_hour(trained_model, db_session):  # noqa: F811
+    now = datetime.now(UTC)
+    for _ in range(2):  # the second run within the hour is not logged again
+        await run_forecast(db_session, now, transport=_forecast_transport({5: 30.0}, now))
+    runs = (
+        await db_session.execute(
+            text(
+                "SELECT run_id, segments_count, rain FROM storm_snapshot_runs "
+                "WHERE phase = 'forecast'"
+            )
+        )
+    ).all()
+    assert len(runs) == 1 and runs[0][1] == 6 and runs[0][2]["peak_mm_h"] == 30.0
+    logged = dict(
+        (
+            await db_session.execute(
+                text("SELECT segment_id, probability::float FROM storm_snapshot_scores")
+            )
+        ).all()
+    )
+    assert logged == {k: v[0] for k, v in (await _forecast(db_session)).items()}
+
+
 async def test_dry_forecast_resets_forecast_scores(trained_model, db_session):  # noqa: F811
     await db_session.execute(
         text("UPDATE road_segments SET forecast_flood_probability = 0.9, forecast_peak_at = NOW()")
