@@ -285,3 +285,63 @@ async def test_external_reports_show_on_the_hazard_feed(client, db_session):
         if f["properties"].get("source_type") == "external_feed"
     ]
     assert props and props[0]["external_place"] == "قرارة"
+
+
+# --------------------------------------------------------------------------- backfill
+
+
+async def test_fetch_window_pages_back_in_time():
+    bodies = []
+    first = [
+        {"document": fs_doc(f"p{i}", t=NOW - timedelta(days=2, minutes=i), city="x")}
+        for i in range(mawasim.FEED_LIMIT)
+    ]
+    second = [{"document": fs_doc("last", t=NOW - timedelta(days=5), city="x")}]
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return httpx.Response(200, json=first if len(bodies) == 1 else second)
+
+    out = await mawasim.fetch_window(
+        NOW - timedelta(days=30), NOW - timedelta(days=1), httpx.MockTransport(handler), 5
+    )
+    assert len(out) == mawasim.FEED_LIMIT + 1 and len(bodies) == 2
+    f1 = bodies[0]["structuredQuery"]["where"]["compositeFilter"]["filters"]
+    assert f1[1]["fieldFilter"]["value"]["timestampValue"] == "2026-12-08T08:00:00Z"
+    # The second page starts below the oldest report of the first.
+    f2 = bodies[1]["structuredQuery"]["where"]["compositeFilter"]["filters"]
+    assert f2[1]["fieldFilter"]["value"]["timestampValue"] == "2026-12-07T03:01:00Z"
+
+
+async def test_backfill_loads_past_reports_retired(db_session):
+    _, lat, lng = await _segment_point(db_session)
+    old = NOW - timedelta(days=3)
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "document": fs_doc(
+                        "old", t=old, city=mawasim.MISRATA, level="deep", lat=lat, lng=lng
+                    )
+                }
+            ],
+        )
+
+    transport = httpx.MockTransport(handler)
+    result = await mawasim.run_backfill(db_session, 60, NOW, transport)
+    assert result.inserted == 1
+    row = await _row(db_session, "old")
+    assert not row["is_active"] and row["created_at"] == old and row["severity_level"] == 3
+    # Running it again leaves the stored report alone.
+    again = await mawasim.run_backfill(db_session, 60, NOW, transport)
+    assert again.inserted == 0 and again.updated == 0
+
+
+async def test_backfill_within_live_window_does_nothing():
+    def handler(req):  # pragma: no cover - must not be called
+        raise AssertionError("fetched")
+
+    result = await mawasim.run_backfill(None, 1, NOW, httpx.MockTransport(handler))
+    assert result.fetched == 0

@@ -13,6 +13,10 @@ Each sync (every MAWASIM_POLL_MINUTES):
   4. upsert it as a flood_reports row with source_type 'external_feed', keyed on the
      Mawasim id, so a later sync updates the same row.
 
+A one-time backfill (run_backfill, at startup and from POST /api/admin/mawasim/backfill)
+loads the older reports Mawasim's database still keeps, up to MAWASIM_BACKFILL_DAYS back,
+as retired hazards: training data and flood history, never a live alert.
+
 Votes map onto FloodGuard's own: the filer plus every Mawasim "still closed" confirmation
 count as confirmations, every "road reopened" vote as a denial. A report whose road
 Mawasim marks reopened is retired. A new confirmation on Mawasim refreshes a report the
@@ -230,36 +234,64 @@ def _client(transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
     )
 
 
-async def fetch_reports(
-    now: datetime | None = None, transport: httpx.AsyncBaseTransport | None = None
+def _t_filter(op: str, at: datetime) -> dict[str, Any]:
+    return {
+        "fieldFilter": {
+            "field": {"fieldPath": "t"},
+            "op": op,
+            "value": {"timestampValue": at.astimezone(UTC).isoformat().replace("+00:00", "Z")},
+        }
+    }
+
+
+async def fetch_window(
+    since: datetime,
+    before: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+    max_pages: int = 1,
 ) -> list[MawasimReport]:
-    """The last 24 hours of Mawasim reports, newest first (the same query its page runs)."""
+    """Reports filed after `since` (and before `before`), newest first, FEED_LIMIT a page."""
     s = get_settings()
-    now = now or datetime.now(UTC)
-    since = (now - timedelta(hours=FEED_WINDOW_HOURS)).isoformat().replace("+00:00", "Z")
     url = (
         f"https://firestore.googleapis.com/v1/projects/{s.mawasim_firestore_project}"
         "/databases/(default)/documents:runQuery"
     )
     params = {"key": s.mawasim_firestore_api_key} if s.mawasim_firestore_api_key else None
-    body = {
-        "structuredQuery": {
-            "from": [{"collectionId": "reports"}],
-            "where": {
-                "fieldFilter": {
-                    "field": {"fieldPath": "t"},
-                    "op": "GREATER_THAN",
-                    "value": {"timestampValue": since},
-                }
-            },
-            "orderBy": [{"field": {"fieldPath": "t"}, "direction": "DESCENDING"}],
-            "limit": FEED_LIMIT,
-        }
-    }
+    out: list[MawasimReport] = []
     async with _client(transport) as c:
-        r = await c.post(url, params=params, json=body)
-        r.raise_for_status()
-        return parse_run_query(r.json())
+        for _ in range(max_pages):
+            filters = [_t_filter("GREATER_THAN", since)]
+            if before is not None:
+                filters.append(_t_filter("LESS_THAN", before))
+            where = (
+                filters[0]
+                if len(filters) == 1
+                else {"compositeFilter": {"op": "AND", "filters": filters}}
+            )
+            body = {
+                "structuredQuery": {
+                    "from": [{"collectionId": "reports"}],
+                    "where": where,
+                    "orderBy": [{"field": {"fieldPath": "t"}, "direction": "DESCENDING"}],
+                    "limit": FEED_LIMIT,
+                }
+            }
+            r = await c.post(url, params=params, json=body)
+            r.raise_for_status()
+            page = parse_run_query(r.json())
+            out.extend(page)
+            if len(page) < FEED_LIMIT:
+                break
+            before = min(x.reported_at for x in page)  # next page: older than this one
+    return out
+
+
+async def fetch_reports(
+    now: datetime | None = None, transport: httpx.AsyncBaseTransport | None = None
+) -> list[MawasimReport]:
+    """The last 24 hours of Mawasim reports, newest first (the same query its page runs)."""
+    now = now or datetime.now(UTC)
+    return await fetch_window(now - timedelta(hours=FEED_WINDOW_HOURS), None, transport)
 
 
 async def resolve_link(
@@ -383,8 +415,15 @@ async def sync_reports(
     session: AsyncSession,
     reports: list[MawasimReport],
     transport: httpx.AsyncBaseTransport | None = None,
+    historical: bool = False,
+    max_resolutions: int = MAX_LINK_RESOLUTIONS,
 ) -> SyncResult:
-    """Upsert the Misrata reports among `reports` into flood_reports."""
+    """Upsert the Misrata reports among `reports` into flood_reports.
+
+    historical: past reports from the backfill. They go in retired (is_active FALSE), so they
+    feed the model and the flood history without alerting anyone, and reports already stored
+    are left as they are.
+    """
     s = get_settings()
     result = SyncResult(fetched=len(reports))
     city = [r for r in reports if in_misrata(r)]
@@ -393,11 +432,13 @@ async def sync_reports(
     resolutions = 0
     for r in city:
         if r.id in known:
+            if historical:
+                continue
             await session.execute(text(UPDATE_SQL), _params(r))
             result.updated += 1
             continue
         pos = r.located()
-        if pos is None and r.map_url and resolutions < MAX_LINK_RESOLUTIONS:
+        if pos is None and r.map_url and resolutions < max_resolutions:
             resolutions += 1
             try:
                 pos = await resolve_link(r.map_url, transport)
@@ -418,7 +459,7 @@ async def sync_reports(
                 "lng": lng,
                 "snap": s.snap_distance_m,
                 "reported_at": r.reported_at,
-                "active": r.active,
+                "active": r.active and not historical,
                 "place": r.place or None,
                 "url": r.map_url,
             },
@@ -434,3 +475,35 @@ async def run_sync(
 ) -> SyncResult:
     reports = await fetch_reports(now, transport)
     return await sync_reports(session, reports, transport)
+
+
+# The backfill resolves more short links than a regular sync, but still a bounded number.
+BACKFILL_MAX_LINK_RESOLUTIONS = 300
+BACKFILL_MAX_PAGES = 20
+
+
+async def run_backfill(
+    session: AsyncSession,
+    days: float,
+    now: datetime | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> SyncResult:
+    """Load reports older than the live 24 h window, up to `days` back, as past hazards.
+
+    Mawasim's page shows only the last 24 hours, but its database keeps older reports. Safe
+    to run again: reports already stored are skipped (and their links never re-resolved).
+    """
+    now = now or datetime.now(UTC)
+    live_from = now - timedelta(hours=FEED_WINDOW_HOURS)
+    if days * 24 <= FEED_WINDOW_HOURS:
+        return SyncResult()
+    reports = await fetch_window(
+        now - timedelta(days=days), live_from, transport, max_pages=BACKFILL_MAX_PAGES
+    )
+    return await sync_reports(
+        session,
+        reports,
+        transport,
+        historical=True,
+        max_resolutions=BACKFILL_MAX_LINK_RESOLUTIONS,
+    )

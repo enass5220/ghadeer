@@ -187,6 +187,12 @@ reopened" votes as denials, and a road Mawasim marks reopened is retired. Report
 a road (not drainage complaints) also train the flood model like citizen reports. Turn it off
 with `MAWASIM_ENABLED=false`. See `backend/services/mawasim.py`.
 
+Mawasim's page shows only the last 24 hours, but its database keeps older reports. Once at
+each startup the backend loads those, up to `MAWASIM_BACKFILL_DAYS` (60) back, as past,
+inactive hazards: training data and flood history that never alert a driver. Reports already
+stored are skipped, so restarts stay cheap. An operator can also run it on demand with
+`POST /api/admin/mawasim/backfill?days=N` (X-Admin-Key header).
+
 ## Deploying for $0
 
 [DEPLOY.md](DEPLOY.md) walks through Supabase or Neon (PostGIS), Render (the API in

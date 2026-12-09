@@ -46,6 +46,9 @@ class Settings(BaseSettings):
     mawasim_firestore_api_key: str = ""
     # Reports located farther than this from the city centre are ignored.
     mawasim_max_distance_km: float = 40.0
+    # At startup, load older Mawasim reports (up to this many days back) as past hazards.
+    # 0 turns the backfill off. Already-stored reports are skipped, so restarts are cheap.
+    mawasim_backfill_days: float = 60.0
 
     open_meteo_forecast_url: str = "https://api.open-meteo.com/v1/forecast"
     open_meteo_elevation_url: str = "https://api.open-meteo.com/v1/elevation"
