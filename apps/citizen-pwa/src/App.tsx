@@ -11,13 +11,15 @@ import { useTelemetry } from './hooks/useTelemetry'
 import {
   type KnownSpots,
   type Severity,
+  type StreetName,
   type Verdict,
   fetchKnownSpots,
+  fetchStreetName,
   sendAiFeedback,
   submitReport,
   verifyReport,
 } from './lib/api'
-import { type LngLat, nearestPointOnLine } from './lib/geo'
+import { type LngLat, haversineM, nearestPointOnLine } from './lib/geo'
 import { COLORS, type ColorKey, aiRiskId, hazardId, isForecast, warningText } from './lib/hazards'
 import { getLang, setLang, t } from './lib/i18n'
 import { enableNotifications, notifySupported } from './lib/notify'
@@ -57,6 +59,7 @@ export default function App() {
   const [followToken, setFollowToken] = useState(0)
   const [showKnown, setShowKnown] = useState(() => localStorage.getItem(KNOWN_KEY) === '1')
   const [knownSpots, setKnownSpots] = useState<KnownSpots | null>(null)
+  const [street, setStreet] = useState<{ loading: boolean; name: string | null }>({ loading: false, name: null })
   const centerRef = useRef<(() => LngLat) | null>(null)
 
   const geo = useGeolocation()
@@ -155,6 +158,29 @@ export default function App() {
     setReportPin(geo.position ?? centerRef.current?.() ?? null)
   }
 
+  /** A spot picked anywhere on the map: moves the report pin, or starts a report there. */
+  const pickSpot = (p: LngLat) => {
+    if (!reportPin) setReportSegment(null)
+    setSelectedId(null)
+    setReportPin(p)
+  }
+
+  // OpenStreetMap street name at the report pin, looked up once the pin settles.
+  useEffect(() => {
+    if (!reportPin) return
+    const ctl = new AbortController()
+    setStreet({ loading: true, name: null })
+    const id = setTimeout(() => {
+      fetchStreetName(reportPin, ctl.signal)
+        .then((r: StreetName) => setStreet({ loading: false, name: r.road_name }))
+        .catch(() => !ctl.signal.aborted && setStreet({ loading: false, name: null }))
+    }, 500)
+    return () => {
+      clearTimeout(id)
+      ctl.abort()
+    }
+  }, [reportPin])
+
   const closeReport = () => {
     setReportPin(null)
     setReportSegment(null)
@@ -164,10 +190,10 @@ export default function App() {
     if (!reportPin) return
     setBusy(true)
     try {
-      await submitReport(reportPin, severity, reportSegment ?? undefined)
+      const r = await submitReport(reportPin, severity, reportSegment ?? undefined)
       // the driver confirmed this AI road: no "flooding confirmed" pop-up about their own report
       if (reportSegment !== null) markAlerted([aiRiskId(reportSegment)])
-      setToast(t('reportThanks'))
+      setToast(r.road_name ? t('reportThanksOn', { road: r.road_name }) : t('reportThanks'))
       closeReport()
       void refresh()
     } catch {
@@ -230,6 +256,7 @@ export default function App() {
         position={geo.position}
         reportPin={reportPin}
         onReportPinMove={setReportPin}
+        onMapPick={pickSpot}
         onSelect={(id) => !reportPin && setSelectedId(id)}
         followToken={followToken}
         centerRef={centerRef}
@@ -328,6 +355,9 @@ export default function App() {
         <ReportSheet
           usingGps={geo.position !== null}
           onAiRoad={reportSegment !== null}
+          distanceM={geo.position ? haversineM(geo.position, reportPin) : null}
+          streetName={street.name}
+          streetLoading={street.loading}
           submitting={busy}
           onSubmit={sendReport}
           onClose={closeReport}

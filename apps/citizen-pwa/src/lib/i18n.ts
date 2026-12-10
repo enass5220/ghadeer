@@ -4,7 +4,7 @@ const EN = {
   // map and buttons
   mapLabel: 'Flood hazard map',
   close: 'Close',
-  reportButton: 'Report Flood Here',
+  reportButton: 'Report Flood',
   muteAudio: 'Mute audio warnings',
   unmuteAudio: 'Unmute audio warnings',
   audioOn: 'Audio warnings on.',
@@ -32,6 +32,7 @@ const EN = {
 
   // toasts
   reportThanks: 'Thanks! Your report is live for other drivers.',
+  reportThanksOn: 'Thanks! Your report on {road} is live for other drivers.',
   reportFailed: 'Report failed. Please try again.',
   offlineRetry: 'You are offline. Try again when you have signal.',
   thanksConfirm: 'Thanks for confirming.',
@@ -112,11 +113,17 @@ const EN = {
   passedHere: 'Passed here? Tell us what you saw.',
 
   // report sheet
-  reportTitle: 'Report flood here',
+  reportTitle: 'Report a flood',
   usingGps: 'Using your GPS location.',
   noGps: 'No GPS fix: placed at the map centre.',
   onAiRoad: 'Placed on the road the AI flagged.',
-  dragPin: 'Drag the red pin to adjust.',
+  dragPin: 'Tap anywhere on the map to move the red pin, as far away as you like, or drag it. Tip: long-press the map to report any spot.',
+  atYou: 'At your location.',
+  fromYou: '{d} from you.',
+  unitM: 'm',
+  unitKm: 'km',
+  streetLoading: 'Finding the street name…',
+  streetUnknown: 'Street name unknown',
   optShallow: 'Shallow',
   optShallowHint: 'Splashing · pass slowly',
   optDeep: 'Deep / Sedan Risk',
@@ -140,7 +147,7 @@ export type StringKey = keyof typeof EN
 const AR: Record<StringKey, string> = {
   mapLabel: 'خريطة مخاطر الغرق',
   close: 'إغلاق',
-  reportButton: 'بلّغ عن غرق هنا',
+  reportButton: 'بلّغ عن غرق',
   muteAudio: 'كتم التنبيهات الصوتية',
   unmuteAudio: 'تشغيل التنبيهات الصوتية',
   audioOn: 'تم تشغيل التنبيهات الصوتية.',
@@ -167,6 +174,7 @@ const AR: Record<StringKey, string> = {
   gpsWaiting: 'بانتظار إشارة GPS…',
 
   reportThanks: 'شكرًا! بلاغك ظاهر الآن للسائقين الآخرين.',
+  reportThanksOn: 'شكرًا! بلاغك عن {road} ظاهر الآن للسائقين الآخرين.',
   reportFailed: 'تعذّر إرسال البلاغ. حاول مرة أخرى.',
   offlineRetry: 'أنت غير متصل. حاول مرة أخرى عند توفر الإشارة.',
   thanksConfirm: 'شكرًا على التأكيد.',
@@ -241,11 +249,17 @@ const AR: Record<StringKey, string> = {
   riskNow: 'الخطر الآن',
   passedHere: 'مررت من هنا؟ أخبرنا بما رأيت.',
 
-  reportTitle: 'بلّغ عن غرق هنا',
+  reportTitle: 'بلّغ عن غرق',
   usingGps: 'نستخدم موقعك من GPS.',
   noGps: 'لا يوجد موقع GPS: وُضع الدبوس في وسط الخريطة.',
   onAiRoad: 'وُضع على الطريق الذي نبّه إليه الذكاء الاصطناعي.',
-  dragPin: 'اسحب الدبوس الأحمر لتعديل الموقع.',
+  dragPin: 'المس أي مكان على الخريطة لنقل الدبوس الأحمر مهما كان بعيدًا، أو اسحبه. نصيحة: اضغط مطولًا على الخريطة للتبليغ عن أي مكان.',
+  atYou: 'في موقعك.',
+  fromYou: 'على بُعد {d} منك.',
+  unitM: 'م',
+  unitKm: 'كم',
+  streetLoading: 'جارٍ البحث عن اسم الشارع…',
+  streetUnknown: 'اسم الشارع غير معروف',
   optShallow: 'ضحل',
   optShallowHint: 'رذاذ · مرّ ببطء',
   optDeep: 'عميق / خطر على الصالون',

@@ -101,6 +101,11 @@ export default function HazardDrawer({ hazard, busy, onVerify, onClose }: Props)
   const unsafe = isUnsafe(hazard)
   return (
     <BottomSheet title={t('stillFloodedQ')} onClose={onClose}>
+      {p.road_name && (
+        <p className="mb-2 text-sm font-semibold text-slate-700" dir="auto">
+          {p.road_name}
+        </p>
+      )}
       <div className="mb-3 flex items-center gap-3">
         <span
           className="inline-block h-4 w-4 shrink-0 rounded-full ring-2 ring-white"

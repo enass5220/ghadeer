@@ -42,7 +42,7 @@ async def report_features(
                    vehicle_clearance_min, confidence_score::float, source_type,
                    confirmations_count, denials_count, created_at, last_confirmed_at,
                    GREATEST(last_confirmed_at, field_verified_at) AS last_seen_at,
-                   external_place, external_url
+                   external_place, external_url, road_name
             FROM flood_reports
             WHERE is_active AND ({where})
             ORDER BY severity_level DESC, confidence_score DESC

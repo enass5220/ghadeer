@@ -109,6 +109,8 @@ def test_baseline_speed(tags, expected):
 def test_road_label_fallbacks():
     assert road_label({"name": "شارع بنغازي", "name:en": "Benghazi St"}) == "شارع بنغازي"
     assert road_label({"name:en": "Benghazi St"}) == "Benghazi St"
+    # the Arabic name wins over a non-Arabic local name
+    assert road_label({"name": "Benghazi St", "name:ar": "شارع بنغازي"}) == "شارع بنغازي"
     assert road_label({"ref": "N1"}) == "N1"
     assert road_label({"highway": "living_street"}) == "Unnamed living street road"
 

@@ -8,6 +8,8 @@ Every test runs inside a transaction that is rolled back, so the seed data stays
 import os
 
 os.environ.setdefault("SCHEDULER_ENABLED", "false")
+# Tests never call the public Nominatim service; street-name tests inject a fake one.
+os.environ["NOMINATIM_ENABLED"] = "false"
 os.environ["ADMIN_API_KEY"] = "test-admin-key"
 # Tests choose their own model; never pick up one trained locally.
 os.environ["MODEL_PATH"] = "/nonexistent/flood_xgb_latest.json"

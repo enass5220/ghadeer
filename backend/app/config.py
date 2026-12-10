@@ -25,6 +25,14 @@ class Settings(BaseSettings):
     # Map matching: reports and telemetry link to the nearest segment within this distance.
     snap_distance_m: float = 50.0
 
+    # Street names for flood pins (OpenStreetMap only, never a paid geocoder): the nearest
+    # named imported road within this distance, else Nominatim's free reverse geocoder
+    # (1 request/second, cached). Set NOMINATIM_ENABLED=false to stay fully offline.
+    street_name_search_m: float = 60.0
+    nominatim_enabled: bool = True
+    nominatim_reverse_url: str = "https://nominatim.openstreetmap.org/reverse"
+    street_name_language: str = "ar"
+
     scheduler_enabled: bool = True
     weather_poll_minutes: int = 15
     anomaly_check_minutes: int = 5

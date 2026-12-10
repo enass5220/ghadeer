@@ -79,7 +79,8 @@ eight verifications. It is safe to re-run.
 | GET | `/health` | DB + PostGIS check |
 | GET | `/hazards/active?vehicle_tier=1\|2\|3` | Active reports, plus segments with basin risk > 75 or AI probability >= 0.70 while it rains, plus (at any time) segments the 24 h rain forecast scores >= 0.70 (`risk_reason: "forecast"`, "possible flooding"). The tier hides reports that vehicle can pass |
 | GET | `/hazards/ai-risk` | The AI's risk per road from 0.15: `forecast_risk` (next 24 h), `now_risk` (while raining) and `confirmed` (people report water there now). Read-only; no operator fields |
-| POST | `/reports` | `{lat, lng, severity_level, segment_id?}`; links to the nearest segment within 50 m (`segment_id` wins when it is within 50 m), confidence 75, vehicle tier = severity |
+| POST | `/reports` | `{lat, lng, severity_level, segment_id?}`; any point on the map, with no distance limit from the driver. Links to the nearest segment within 50 m (`segment_id` wins when it is within 50 m), confidence 75, vehicle tier = severity. Stores the OSM street name at the pin (`road_name`, `road_name_source`) |
+| GET | `/reports/street-name?lat=&lng=` | OpenStreetMap street name at a point: the nearest named imported road within 60 m (Arabic name first), else Nominatim reverse geocoding (1 request/s, cached, generic User-Agent; `NOMINATIM_ENABLED=false` turns it off). No Google or other paid geocoder |
 | POST | `/reports/{id}/verify` | `{action: "confirm" \| "dry" \| "deny"}`: +15 / -25 / -25 confidence; closes below 15. Only `deny` counts as a denial for ML training |
 | POST | `/segments/{id}/feedback` | `{action: "dry" \| "deny"}` on an AI-flagged road with no report; two drivers agreeing within 6 h make a "not flooded" training label |
 | POST | `/telemetry` | Anonymous `{lat, lng, speed_kmh}` ping, matched to the nearest segment |

@@ -34,6 +34,11 @@ interface Props {
   /** When set, a draggable report pin is shown at this location. */
   reportPin: LngLat | null
   onReportPinMove: (p: LngLat) => void
+  /**
+   * A spot picked on the map for a report: a tap while the report pin is out (moves it, any
+   * distance away), or a long-press / right-click at any time (starts a report there).
+   */
+  onMapPick?: (p: LngLat) => void
   onSelect: (id: string) => void
   followToken: number
   /** Filled with a function returning the current map centre. */
@@ -106,6 +111,7 @@ export default function MapView({
   position,
   reportPin,
   onReportPinMove,
+  onMapPick,
   onSelect,
   followToken,
   centerRef,
@@ -121,6 +127,10 @@ export default function MapView({
   onSelectRef.current = onSelect
   const onPinMoveRef = useRef(onReportPinMove)
   onPinMoveRef.current = onReportPinMove
+  const onPickRef = useRef(onMapPick)
+  onPickRef.current = onMapPick
+  const reportingRef = useRef(reportPin !== null)
+  reportingRef.current = reportPin !== null
   const latestData = useRef<FeatureCollection>(EMPTY)
   const latestAi = useRef<FeatureCollection>(EMPTY)
   const latestBadges = useRef<Badge[]>([])
@@ -232,6 +242,44 @@ export default function MapView({
         m.on('mouseenter', layer, () => (m.getCanvas().style.cursor = 'pointer'))
         m.on('mouseleave', layer, () => (m.getCanvas().style.cursor = ''))
       }
+
+      // Report anywhere: no distance limit from the driver's own position.
+      let lastPickAt = 0
+      const pick = (ll: { lng: number; lat: number }) => {
+        lastPickAt = Date.now()
+        onPickRef.current?.([ll.lng, ll.lat])
+      }
+      m.on('click', (e) => {
+        if (reportingRef.current) pick(e.lngLat)
+      })
+      m.on('contextmenu', (e) => {
+        // Android also fires contextmenu after our own long-press: count it once.
+        if (Date.now() - lastPickAt > 1000) pick(e.lngLat)
+      })
+      let pressTimer: ReturnType<typeof setTimeout> | undefined
+      let pressStart: { x: number; y: number } | null = null
+      const cancelPress = () => {
+        clearTimeout(pressTimer)
+        pressTimer = undefined
+        pressStart = null
+      }
+      m.on('touchstart', (e) => {
+        cancelPress()
+        if (e.originalEvent.touches.length !== 1) return
+        pressStart = e.point
+        const at = e.lngLat
+        pressTimer = setTimeout(() => {
+          pressTimer = undefined
+          navigator.vibrate?.(30)
+          pick(at)
+        }, 550)
+      })
+      m.on('touchmove', (e) => {
+        if (pressStart && Math.hypot(e.point.x - pressStart.x, e.point.y - pressStart.y) > 10) cancelPress()
+      })
+      m.on('touchend', cancelPress)
+      m.on('touchcancel', cancelPress)
+      m.on('movestart', cancelPress)
 
       const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches
       if (!reduced) {

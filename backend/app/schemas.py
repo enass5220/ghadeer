@@ -72,6 +72,15 @@ class ReportOut(BaseModel):
     is_active: bool | None
     created_at: datetime | None
     last_confirmed_at: datetime | None
+    road_name: str | None = None
+    road_name_source: str | None = None
+
+
+class StreetNameOut(BaseModel):
+    """The OpenStreetMap street name at a point; road_name is null when none is known."""
+
+    road_name: str | None
+    source: Literal["osm_road", "nominatim"] | None
 
 
 # ---- telemetry ---------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { Severity } from '../lib/api'
+import { formatDistance } from '../lib/geo'
 import { type StringKey, t } from '../lib/i18n'
 import BottomSheet from './BottomSheet'
 
@@ -6,6 +7,11 @@ interface Props {
   usingGps: boolean
   /** The pin was placed on a road the AI flagged (the driver is confirming it). */
   onAiRoad?: boolean
+  /** Pin distance from the driver's GPS position; null without a fix. */
+  distanceM: number | null
+  /** OpenStreetMap street name at the pin. */
+  streetName: string | null
+  streetLoading: boolean
   submitting: boolean
   onSubmit: (s: Severity) => void
   onClose: () => void
@@ -17,11 +23,33 @@ const OPTIONS: { level: Severity; label: StringKey; hint: StringKey; cls: string
   { level: 3, label: 'optImpassable', hint: 'optImpassableHint', cls: 'bg-red-600 active:bg-red-700' },
 ]
 
-export default function ReportSheet({ usingGps, onAiRoad, submitting, onSubmit, onClose }: Props) {
+/** Within this distance of the driver, the pin counts as "your location". */
+const HERE_M = 30
+
+export default function ReportSheet({
+  usingGps,
+  onAiRoad,
+  distanceM,
+  streetName,
+  streetLoading,
+  submitting,
+  onSubmit,
+  onClose,
+}: Props) {
+  const where = onAiRoad
+    ? t('onAiRoad')
+    : distanceM !== null
+      ? distanceM <= HERE_M
+        ? t('atYou')
+        : t('fromYou', { d: formatDistance(distanceM, { m: t('unitM'), km: t('unitKm') }) })
+      : t(usingGps ? 'usingGps' : 'noGps')
   return (
     <BottomSheet title={t('reportTitle')} onClose={onClose} modeless>
+      <p className="mb-1 text-base font-semibold text-slate-900" dir="auto" aria-live="polite">
+        {streetLoading ? t('streetLoading') : streetName ?? t('streetUnknown')}
+      </p>
       <p className="mb-3 text-sm text-slate-600">
-        {t(onAiRoad ? 'onAiRoad' : usingGps ? 'usingGps' : 'noGps')} {t('dragPin')}
+        {where} {t('dragPin')}
       </p>
       <div className="grid gap-3">
         {OPTIONS.map((o) => (

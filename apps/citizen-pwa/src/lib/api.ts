@@ -21,6 +21,8 @@ export interface ReportHazardProps {
   last_confirmed_at: string
   /** Latest sighting by a driver, Mawasim or an operator. */
   last_seen_at?: string | null
+  /** OpenStreetMap street name at the pin (Arabic first), when one is known. */
+  road_name?: string | null
 }
 
 /**
@@ -133,6 +135,18 @@ export function submitReport([lng, lat]: [number, number], severity: Severity, s
   return post('/reports', { lat, lng, severity_level: severity, segment_id: segmentId }).then((r) =>
     json<ReportHazardProps>(r),
   )
+}
+
+export interface StreetName {
+  road_name: string | null
+  /** osm_road: the imported road network; nominatim: OpenStreetMap's reverse geocoder. */
+  source: 'osm_road' | 'nominatim' | null
+}
+
+/** The OpenStreetMap street name at a point (free; never Google). */
+export function fetchStreetName([lng, lat]: [number, number], signal?: AbortSignal): Promise<StreetName> {
+  const q = new URLSearchParams({ lat: lat.toFixed(6), lng: lng.toFixed(6) })
+  return fetch(`${BASE}/reports/street-name?${q}`, { signal }).then((r) => json<StreetName>(r))
 }
 
 /** confirm: still flooded · dry: the water is gone · deny: it was never flooded. */

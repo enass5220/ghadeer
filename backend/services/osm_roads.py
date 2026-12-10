@@ -176,8 +176,8 @@ def baseline_speed(tags: dict[str, str]) -> float:
 
 
 def road_label(tags: dict[str, str]) -> str:
-    """Display name: the local name (Arabic in Misrata), else English, else ref, else class."""
-    for key in ("name", "name:ar", "name:en", "ref"):
+    """Display name: Arabic name, else the local name, else English, else ref, else class."""
+    for key in ("name:ar", "name", "name:en", "ref"):
         value = tags.get(key, "").strip()
         if value:
             return value[:255]
