@@ -17,6 +17,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.7"]
+# Road import only (Copernicus GLO-30 elevation tiles); the API does not need it.
+terrain = ["rasterio>=1.4"]
 
 [build-system]
 requires = ["setuptools>=68"]

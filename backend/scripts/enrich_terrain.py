@@ -12,9 +12,9 @@ has the formulas):
     features already stored and leaves road tags as they are.
  2. Upsert the features into coastal_features; write highway_type, surface_type and
     is_underpass_or_ford onto the road segments by OSM way id; mark segments with a ford node.
- 3. Make sure the Open-Meteo DEM cells within 250 m of each segment's low point are cached
-    in elevation_cells (free API, throttled, --budget points per run; --offline fetches
-    nothing and uses the cache as it is).
+ 3. Make sure the DEM cells within 250 m of each segment's low point are cached in
+    elevation_cells (Copernicus GLO-30 by default; with --dem open-meteo the free API,
+    throttled, --budget points per run; --offline fetches nothing and uses the cache).
  4. In PostGIS: distance_to_coast_km, near_lowland_or_sabkha, upstream_catchment_score.
  5. Link known flood spots that lost their road to the nearest segment within --snap-m.
 
@@ -37,10 +37,13 @@ from scripts.import_osm_roads import (
     BudgetExhausted,
     ElevationGrid,
     RateLimiter,
+    add_dem_args,
     fetch_overpass,
     load_cache,
+    make_dem,
     save_cells,
 )
+from services.elevation import GRID_PER_DEGREE
 from services.osm_roads import DRIVABLE_HIGHWAYS, MISRATA_BBOX
 from services.terrain_features import (
     CATCHMENT_FULL_SLOPE,
@@ -51,7 +54,6 @@ from services.terrain_features import (
     COAST_SQL,
     FORD_NODE_SNAP_M,
     FORD_NODES_SQL,
-    GRID_PER_DEGREE,
     HIGHWAY_FALLBACK_SQL,
     LOW_POINTS_SQL,
     LOWLAND_SQL,
@@ -79,7 +81,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     p.add_argument("--budget", type=int, default=3000, help="most Open-Meteo points this run")
     p.add_argument("--points-per-minute", type=int, default=500)
     p.add_argument("--points-per-hour", type=int, default=4500)
-    p.add_argument("--offline", action="store_true", help="never call Open-Meteo")
+    p.add_argument("--offline", action="store_true", help="fetch no elevations")
+    add_dem_args(p)
     p.add_argument("--near-lowland-m", type=float, default=NEAR_LOWLAND_M)
     p.add_argument("--snap-m", type=float, default=50.0, help="relink orphaned known spots")
     return p.parse_args(argv)
@@ -191,6 +194,7 @@ async def run(a: argparse.Namespace, elevation_transport: httpx.BaseTransport | 
             timeout=30, headers={"User-Agent": USER_AGENT}, transport=elevation_transport
         )
     )
+    dem = make_dem(a, client)
     try:
         if data is not None:
             print("OSM: " + ", ".join(f"{k} {v}" for k, v in (await apply_osm(conn, data)).items()))
@@ -199,12 +203,15 @@ async def run(a: argparse.Namespace, elevation_transport: httpx.BaseTransport | 
             limiter=RateLimiter(a.points_per_minute, a.points_per_hour),
             budget=a.budget,
             cache=await load_cache(conn),
+            dem=dem,
         )
         fetched = await cache_catchment_cells(conn, grid)
         print(f"elevation cells: {len(grid.cache)} cached, {fetched} fetched this run")
         result = await compute(conn, a.near_lowland_m, a.snap_m)
         print(", ".join(f"{k}: {v}" for k, v in result.items()))
     finally:
+        if dem:
+            dem.close()
         if client:
             client.close()
         await conn.close()

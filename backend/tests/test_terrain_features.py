@@ -100,22 +100,23 @@ def test_query_mentions_every_feature():
 
 
 def test_catchment_score():
+    n = tf.CATCHMENT_MIN_CELLS
     # flat ground: nothing drains to the road
-    assert tf.catchment_score(10.0, [(100.0, 10.0)] * 10) == 0.0
+    assert tf.catchment_score(10.0, [(100.0, 10.0)] * n) == 0.0
     # every cell 2 m higher at 100 m: a 2% inflow slope saturates the score
-    assert tf.catchment_score(10.0, [(100.0, 12.0)] * 10) == 100.0
+    assert tf.catchment_score(10.0, [(100.0, 12.0)] * n) == 100.0
     # half the cells 1 m higher at 100 m, half lower: mean inflow 0.5% -> 25
-    cells = [(100.0, 11.0)] * 5 + [(100.0, 8.0)] * 5
+    cells = [(100.0, 11.0)] * n + [(100.0, 8.0)] * n
     assert tf.catchment_score(10.0, cells) == 25.0
-    # the low point's own cell is not a cliff: distance floored at 45 m
-    assert tf.catchment_score(10.0, [(1.0, 10.45)] * 6) == 50.0
-    assert tf.catchment_score(10.0, [(100.0, 12.0)] * 5) == 0.0  # too few cells
+    # the low point's own cell is not a cliff: distance floored at 15 m
+    assert tf.catchment_score(10.0, [(1.0, 10.15)] * n) == 50.0
+    assert tf.catchment_score(10.0, [(100.0, 12.0)] * (n - 1)) == 0.0  # too few cells
 
 
 def test_cells_within_radius():
     pt = (15.08, 32.37)
     cells = tf.cells_within(pt, 250)
-    assert 20 <= len(cells) <= 40
+    assert 200 <= len(cells) <= 280  # ~30 m cells in a 250 m disc
     assert all(haversine_m(pt, cell_center(c)) <= 250 for c in cells)
 
 

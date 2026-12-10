@@ -152,12 +152,20 @@ accept the `ADMIN_API_KEY`.
 The sample seed has six illustrative roads. [`backend/scripts/import_osm_roads.py`](backend/scripts/import_osm_roads.py)
 replaces them with Misrata's real drivable road network from OpenStreetMap (free Overpass API),
 split at junctions into segments of at most 250 m, each scored with the basin formula from
-free Open-Meteo elevations. It is safe to re-run: rows are keyed by OSM way and piece, so a
-re-run updates them in place and keeps `ai_flood_probability`, reports and verifications.
+free Copernicus GLO-30 elevations (30 m, decimal heights). The two 1-degree tiles around
+Misrata (~32 MB) are downloaded once from the AWS open-data bucket: no key, no limits.
+It is safe to re-run: rows are keyed by OSM way and piece, so a re-run updates them in place
+and keeps `ai_flood_probability`, reports and verifications.
 
-Open-Meteo's free tier allows about 10,000 elevation lookups a day, so a full city may take
-two runs. Every fetched elevation is cached in the `elevation_cells` table; when a run stops
-at the limit, the remaining roads are saved unscored and the next run finishes them.
+GLO-30 needs `pip install rasterio`. Without it (or with `--dem open-meteo`) heights come from
+Open-Meteo instead (90 m, whole metres), whose free tier allows about 10,000 lookups a day,
+so a full city may take two runs. Every elevation is cached in the `elevation_cells` table;
+when a run stops at the limit, the remaining roads are saved unscored and the next run
+finishes them.
+
+**After migration 013** the old 90 m elevation cache is emptied: run the import (and the
+terrain step) once more so every road is rescored on the 30 m data, then retrain the model
+so it learns the new scores.
 
 **Option 1: GitHub Actions (nothing to install).**
 
@@ -178,7 +186,7 @@ at the limit, the remaining roads are saved unscored and the next run finishes t
 
 ```bash
 cd backend
-pip install -r requirements.txt
+pip install -r requirements.txt rasterio
 export DATABASE_URL='postgresql://...?sslmode=require'     # PowerShell: $env:DATABASE_URL='...'
 python migrate.py                                          # adds 005_osm_road_import.sql
 python -m scripts.import_osm_roads --replace-placeholders
@@ -195,8 +203,8 @@ The GitHub Action runs it after every `import`; from your computer:
 
 ```bash
 cd backend
-python -m scripts.enrich_terrain                 # Overpass + cached Open-Meteo elevations
-python -m scripts.enrich_terrain --offline       # no Open-Meteo calls; use the cache as it is
+python -m scripts.enrich_terrain                 # Overpass + GLO-30 elevations
+python -m scripts.enrich_terrain --offline       # fetch no elevations; use the cache as it is
 python -m scripts.enrich_terrain --overpass-file saved.json   # no Overpass call either
 ```
 
@@ -251,6 +259,9 @@ that has already been applied: the runner warns when an applied file's checksum 
 - **Map tiles.** The apps use `tile.openstreetmap.org`, whose usage policy allows light use only.
   Before a public launch, switch `lib/mapStyle.ts` in both apps to a self-hosted or other free
   tile source.
-- **Weather and elevation** come from Open-Meteo's free, keyless API (non-commercial use).
+- **Weather** comes from Open-Meteo's free, keyless API (non-commercial use). **Elevation** is
+  Copernicus GLO-30 (free, attribution: "produced using Copernicus WorldDEM-30 © DLR e.V.
+  2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the
+  European Union and ESA").
 - **Secrets** stay in the Render and Pages dashboards. `.env.example` lists every variable
   with placeholder values only.

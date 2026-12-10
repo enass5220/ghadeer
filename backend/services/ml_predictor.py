@@ -34,7 +34,7 @@ log = logging.getLogger("floodguard.ml")
 SEGMENT_FEATURES_SQL = """
 SELECT segment_id, basin_risk_score::float AS basin_risk_score,
        min_elevation::float AS min_elevation, max_elevation::float AS max_elevation,
-       ST_Length(geom::geography) AS length_m,
+       length_m,
        is_underpass_or_ford, upstream_catchment_score::float AS upstream_catchment_score,
        distance_to_coast_km::float AS distance_to_coast_km, near_lowland_or_sabkha
 FROM road_segments
@@ -213,8 +213,10 @@ async def score_forecast(session: AsyncSession, forecast: RainForecast) -> int:
     """Set every segment's forecast_flood_probability to its worst forecast hour.
 
     Only wet hours (rain in the 3 hours up to them) are scored: a dry hour cannot flood a
-    road. With no rain forecast every road is reset to 0. Returns segments scored (0 if no
-    model loaded, in which case the previous forecast scores are left untouched).
+    road. With no rain forecast (a dry day) the model is not run: roads not already at 0
+    are reset to 0 and the rest are left as they are, so dry runs after the first touch
+    no rows. Returns segments changed or scored (0 if no model loaded, in which case the
+    previous forecast scores are left untouched).
     """
     predictor = get_predictor()
     if not predictor.loaded:
@@ -222,7 +224,10 @@ async def score_forecast(session: AsyncSession, forecast: RainForecast) -> int:
     wet = forecast.wet_hours
     if not wet:
         result = await session.execute(
-            text("UPDATE road_segments SET forecast_flood_probability = 0, forecast_peak_at = NULL")
+            text(
+                "UPDATE road_segments SET forecast_flood_probability = 0, forecast_peak_at = NULL "
+                "WHERE forecast_flood_probability <> 0 OR forecast_peak_at IS NOT NULL"
+            )
         )
         return result.rowcount or 0
     segments = (await session.execute(text(SEGMENT_FEATURES_SQL))).mappings().all()

@@ -62,7 +62,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
 
-      - run: pip install -r requirements.txt
+      - run: pip install -r requirements.txt rasterio   # rasterio reads the GLO-30 elevation tiles
 
       - name: Pick road classes
         run: |
