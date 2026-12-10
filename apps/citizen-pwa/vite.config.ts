@@ -40,9 +40,9 @@ export default defineConfig({
             },
           },
           {
-            // Hazards: fresh when online, last known copy when offline. The app also keeps
+            // Hazards and AI risk: fresh when online, last known copy when offline. The app also keeps
             // its own copy in localStorage so geofence warnings work without the network.
-            urlPattern: ({ url }) => url.pathname.startsWith('/api/hazards/active'),
+            urlPattern: ({ url }) => /^\/api\/hazards\/(active|ai-risk)/.test(url.pathname),
             handler: 'NetworkFirst',
             options: {
               cacheName: 'hazards',

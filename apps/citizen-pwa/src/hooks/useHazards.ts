@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { type HazardResponse, fetchHazards, fetchSegments } from '../lib/api'
+import { type AiRisk, type HazardResponse, fetchAiRisk, fetchHazards, fetchSegments } from '../lib/api'
 import {
   loadBasins,
   loadHazards,
@@ -16,6 +16,8 @@ export interface HazardState {
   data: HazardResponse | null
   /** When set, data is the cached copy saved at this time (ms epoch). */
   offlineSince: number | null
+  /** The AI's risk per road (forecast and now); the last copy is kept while offline. */
+  aiRisk: AiRisk[]
   refresh: () => Promise<void>
 }
 
@@ -25,8 +27,12 @@ export function useHazards(): HazardState {
     offlineHazards(loadHazards(), loadBasins()),
   )
   const [offlineSince, setOfflineSince] = useState<number | null>(null)
+  const [aiRisk, setAiRisk] = useState<AiRisk[]>([])
 
   const refresh = useCallback(async () => {
+    fetchAiRisk()
+      .then((r) => setAiRisk(r.features))
+      .catch(() => undefined)
     try {
       const fresh = await fetchHazards()
       saveHazards(fresh)
@@ -58,5 +64,5 @@ export function useHazards(): HazardState {
     }
   }, [refresh])
 
-  return { data, offlineSince, refresh }
+  return { data, offlineSince, aiRisk, refresh }
 }

@@ -3,27 +3,52 @@ import HazardDrawer from './components/HazardDrawer'
 import MapView from './components/MapView'
 import ReportSheet from './components/ReportSheet'
 import TopBar from './components/TopBar'
+import { confirmedText, markAlerted, useConfirmedAlerts } from './hooks/useConfirmedAlerts'
 import { useGeofenceWarnings } from './hooks/useGeofenceWarnings'
 import { useGeolocation } from './hooks/useGeolocation'
 import { useHazards } from './hooks/useHazards'
 import { useTelemetry } from './hooks/useTelemetry'
-import { type KnownSpots, type Severity, type Tier, fetchKnownSpots, submitReport, verifyReport } from './lib/api'
-import type { LngLat } from './lib/geo'
-import { hazardId, isForecast, warningText } from './lib/hazards'
+import {
+  type KnownSpots,
+  type Severity,
+  type Verdict,
+  fetchKnownSpots,
+  sendAiFeedback,
+  submitReport,
+  verifyReport,
+} from './lib/api'
+import { type LngLat, nearestPointOnLine } from './lib/geo'
+import { COLORS, type ColorKey, aiRiskId, hazardId, isForecast, warningText } from './lib/hazards'
+import { getLang, setLang, t } from './lib/i18n'
+import { enableNotifications, notifySupported } from './lib/notify'
 import { speak, unlockSpeech } from './lib/speech'
 
-const TIER_KEY = 'fg.vehicleTier'
 const MUTED_KEY = 'fg.audioMuted'
 const KNOWN_KEY = 'fg.showPastFloods'
+const COLORS_KEY = 'fg.colors'
+const NOTIFY_KEY = 'fg.notifications'
 const KNOWN_REFRESH_MS = 10 * 60 * 1000
 
-function loadTier(): Tier {
-  const v = Number(localStorage.getItem(TIER_KEY))
-  return v === 2 || v === 3 ? v : 1
+function loadColors(): Set<ColorKey> {
+  try {
+    const saved = JSON.parse(localStorage.getItem(COLORS_KEY) ?? 'null') as ColorKey[] | null
+    if (Array.isArray(saved)) return new Set(saved)
+  } catch {
+    // fall through to all colors
+  }
+  return new Set(COLORS.map((c) => c.key))
 }
 
 export default function App() {
-  const [tier, setTier] = useState<Tier>(loadTier)
+  const [lang, setLangState] = useState(getLang)
+  const [colors, setColors] = useState(loadColors)
+  const [notifications, setNotifications] = useState(
+    () => localStorage.getItem(NOTIFY_KEY) === '1' && notifySupported() && Notification.permission === 'granted',
+  )
+  const [reportSegment, setReportSegment] = useState<number | null>(null)
+  const [focus, setFocus] = useState<{ at: LngLat; token: number } | null>(null)
+  // AI-flagged roads this driver said were dry or a wrong alert: hidden for this session.
+  const [answeredAi, setAnsweredAi] = useState<ReadonlySet<number>>(new Set())
   const [muted, setMuted] = useState(() => localStorage.getItem(MUTED_KEY) === '1')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [reportPin, setReportPin] = useState<LngLat | null>(null)
@@ -35,12 +60,18 @@ export default function App() {
   const centerRef = useRef<(() => LngLat) | null>(null)
 
   const geo = useGeolocation()
-  const { data, offlineSince, refresh } = useHazards()
+  const { data, offlineSince, aiRisk: allAiRisk, refresh } = useHazards()
   const hazards = useMemo(() => data?.features ?? [], [data])
+  const aiRisk = useMemo(
+    () => allAiRisk.filter((a) => !answeredAi.has(a.properties.segment_id)),
+    [allAiRisk, answeredAi],
+  )
   useTelemetry(geo)
-  const warning = useGeofenceWarnings(hazards, geo, tier, muted)
+  const warning = useGeofenceWarnings(hazards, geo, muted)
+  const confirmed = useConfirmedAlerts(allAiRisk, muted, notifications)
 
-  useEffect(() => localStorage.setItem(TIER_KEY, String(tier)), [tier])
+  useEffect(() => localStorage.setItem(COLORS_KEY, JSON.stringify([...colors])), [colors])
+  useEffect(() => localStorage.setItem(NOTIFY_KEY, notifications ? '1' : '0'), [notifications])
   useEffect(() => localStorage.setItem(MUTED_KEY, muted ? '1' : '0'), [muted])
   useEffect(() => localStorage.setItem(KNOWN_KEY, showKnown ? '1' : '0'), [showKnown])
 
@@ -76,64 +107,126 @@ export default function App() {
     return () => clearTimeout(id)
   }, [toast])
 
-  const selected = useMemo(() => hazards.find((h) => hazardId(h) === selectedId) ?? null, [hazards, selectedId])
+  const selected = useMemo(
+    () =>
+      hazards.find((h) => hazardId(h) === selectedId) ??
+      aiRisk.find((a) => aiRiskId(a.properties.segment_id) === selectedId) ??
+      null,
+    [hazards, aiRisk, selectedId],
+  )
 
   const toggleAudio = () => {
     setMuted((m) => {
-      if (m) speak('Audio warnings on.')
+      if (m) speak(t('audioOn'))
       return !m
     })
   }
 
+  const toggleColor = (c: ColorKey) =>
+    setColors((prev) => {
+      const next = new Set(prev)
+      if (!next.delete(c)) next.add(c)
+      return next
+    })
+
+  const toggleNotifications = async () => {
+    if (notifications) {
+      setNotifications(false)
+      setToast(t('notifyOff'))
+    } else if (!notifySupported()) {
+      setToast(t('notifyUnsupported'))
+    } else if (await enableNotifications()) {
+      setNotifications(true)
+      setToast(t('notifyOn'))
+    } else {
+      setToast(t('notifyBlocked'))
+    }
+  }
+
+  const switchLanguage = () => {
+    const next = lang === 'ar' ? 'en' : 'ar'
+    setLang(next)
+    setLangState(next)
+  }
+
   const openReport = () => {
     setSelectedId(null)
+    setReportSegment(null)
     setReportPin(geo.position ?? centerRef.current?.() ?? null)
+  }
+
+  const closeReport = () => {
+    setReportPin(null)
+    setReportSegment(null)
   }
 
   const sendReport = async (severity: Severity) => {
     if (!reportPin) return
     setBusy(true)
     try {
-      await submitReport(reportPin, severity)
-      setToast('Thanks! Your report is live for other drivers.')
-      setReportPin(null)
+      await submitReport(reportPin, severity, reportSegment ?? undefined)
+      // the driver confirmed this AI road: no "flooding confirmed" pop-up about their own report
+      if (reportSegment !== null) markAlerted([aiRiskId(reportSegment)])
+      setToast(t('reportThanks'))
+      closeReport()
       void refresh()
     } catch {
-      setToast(navigator.onLine ? 'Report failed. Please try again.' : 'You are offline. Try again when you have signal.')
+      setToast(t(navigator.onLine ? 'reportFailed' : 'offlineRetry'))
     } finally {
       setBusy(false)
     }
   }
 
   const verify = useCallback(
-    async (action: 'confirm' | 'deny') => {
-      if (!selected || selected.properties.hazard_type !== 'report') return
+    async (action: Verdict) => {
+      if (!selected) return
+      const p = selected.properties
+      if (p.hazard_type === 'ai_risk' && action === 'confirm') {
+        // "Flooded" on an AI road is a normal flood report, pinned on that road.
+        const from = geo.position ?? centerRef.current?.() ?? (selected.geometry.coordinates[0] as LngLat)
+        setReportPin(nearestPointOnLine(from, selected.geometry.coordinates as LngLat[]))
+        setReportSegment(p.segment_id)
+        setSelectedId(null)
+        return
+      }
+      if (p.hazard_type === 'segment_risk') return
       setBusy(true)
       try {
-        const r = await verifyReport(selected.properties.report_id, action)
-        setToast(
-          action === 'confirm'
-            ? 'Thanks for confirming.'
-            : r.is_active === false
-              ? 'Thanks. The spot is off the map, and remembered as a flood spot for future storms.'
-              : 'Thanks, noted. It leaves the map once others confirm the water is gone.',
-        )
+        if (p.hazard_type === 'ai_risk') {
+          await sendAiFeedback(p.segment_id, action === 'deny' ? 'deny' : 'dry')
+          setAnsweredAi((prev) => new Set(prev).add(p.segment_id))
+          setToast(t('thanksAi'))
+        } else {
+          const r = await verifyReport(p.report_id, action)
+          setToast(t(action === 'confirm' ? 'thanksConfirm' : r.is_active === false ? 'thanksOffMap' : 'thanksNoted'))
+        }
         setSelectedId(null)
         void refresh()
       } catch {
-        setToast('Could not send. Check your connection.')
+        setToast(t('sendFailed'))
       } finally {
         setBusy(false)
       }
     },
-    [selected, refresh],
+    [selected, refresh, geo.position],
   )
+
+  const showAlertOnMap = () => {
+    const a = confirmed.alert
+    if (!a) return
+    const coords = a.geometry.coordinates as LngLat[]
+    setFocus({ at: coords[Math.floor(coords.length / 2)], token: Date.now() })
+    setSelectedId(aiRiskId(a.properties.segment_id))
+    confirmed.dismiss()
+  }
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-slate-900">
       <MapView
         hazards={hazards}
-        tier={tier}
+        aiRisk={aiRisk}
+        colors={colors}
+        focus={focus}
         position={geo.position}
         reportPin={reportPin}
         onReportPinMove={setReportPin}
@@ -144,8 +237,11 @@ export default function App() {
       />
 
       <TopBar
-        tier={tier}
-        onTier={setTier}
+        colors={colors}
+        onToggleColor={toggleColor}
+        notifications={notifications}
+        onToggleNotifications={() => void toggleNotifications()}
+        onSwitchLanguage={switchLanguage}
         isRaining={data ? data.is_raining : null}
         offlineSince={offlineSince}
         gpsError={geo.error}
@@ -162,6 +258,25 @@ export default function App() {
         </div>
       )}
 
+      {confirmed.alert && (
+        <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/50 px-6">
+          <div role="alertdialog" aria-labelledby="confirmed-title" className="w-full max-w-sm rounded-3xl bg-white p-5 shadow-2xl">
+            <h2 id="confirmed-title" className="mb-2 text-xl font-bold text-red-700">
+              ⚠️ {t('confirmedTitle')}
+            </h2>
+            <p className="mb-5 text-slate-700">{confirmedText(confirmed.alert)}</p>
+            <div className="flex gap-3">
+              <button onClick={showAlertOnMap} className="min-h-14 flex-1 rounded-2xl bg-red-600 font-bold text-white shadow">
+                {t('showOnMap')}
+              </button>
+              <button onClick={confirmed.dismiss} className="min-h-14 flex-1 rounded-2xl bg-slate-200 font-bold text-slate-800">
+                {t('ok')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div className="absolute inset-x-6 top-36 z-30 rounded-xl bg-slate-900/90 px-4 py-2 text-center text-sm text-white shadow">
           {toast}
@@ -169,31 +284,32 @@ export default function App() {
       )}
 
       {!reportPin && !selected && (
-        <div className="absolute inset-x-3 z-10 flex items-end gap-3" style={{ bottom: 'max(1.25rem, env(safe-area-inset-bottom))' }}>
+        // kept left-to-right in Arabic too, so the buttons never cover the map's zoom control
+        <div dir="ltr" className="absolute inset-x-3 z-10 flex items-end gap-3" style={{ bottom: 'max(1.25rem, env(safe-area-inset-bottom))' }}>
           <div className="flex flex-col gap-3">
             <button
               onClick={toggleAudio}
               aria-pressed={!muted}
-              aria-label={muted ? 'Unmute audio warnings' : 'Mute audio warnings'}
+              aria-label={t(muted ? 'unmuteAudio' : 'muteAudio')}
               className={`h-14 w-14 rounded-full text-2xl shadow-lg ${muted ? 'bg-white text-slate-500' : 'bg-emerald-600 text-white'}`}
             >
               {muted ? '🔇' : '🔊'}
             </button>
             <button
               onClick={() => {
-                setToast(showKnown ? 'Past flood spots hidden.' : 'Showing past flood spots (teal rings).')
+                setToast(t(showKnown ? 'pastHidden' : 'pastShown'))
                 setShowKnown((v) => !v)
               }}
               aria-pressed={showKnown}
-              aria-label={showKnown ? 'Hide past flood spots' : 'Show past flood spots'}
-              title="Past flood spots"
+              aria-label={t(showKnown ? 'pastHide' : 'pastShow')}
+              title={t('pastFlood')}
               className={`h-14 w-14 rounded-full text-3xl font-bold leading-none shadow-lg ${showKnown ? 'bg-teal-600 text-white' : 'bg-white text-teal-700'}`}
             >
               ◌
             </button>
             <button
               onClick={() => setFollowToken((n) => n + 1)}
-              aria-label="Centre on my location"
+              aria-label={t('centre')}
               className="h-14 w-14 rounded-full bg-white text-2xl text-blue-700 shadow-lg"
             >
               ◎
@@ -203,7 +319,7 @@ export default function App() {
             onClick={openReport}
             className="h-16 flex-1 rounded-full bg-red-600 text-lg font-bold text-white shadow-xl active:bg-red-700"
           >
-            Report Flood Here
+            {t('reportButton')}
           </button>
         </div>
       )}
@@ -211,14 +327,15 @@ export default function App() {
       {reportPin && (
         <ReportSheet
           usingGps={geo.position !== null}
+          onAiRoad={reportSegment !== null}
           submitting={busy}
           onSubmit={sendReport}
-          onClose={() => setReportPin(null)}
+          onClose={closeReport}
         />
       )}
 
       {selected && !reportPin && (
-        <HazardDrawer hazard={selected} tier={tier} busy={busy} onVerify={verify} onClose={() => setSelectedId(null)} />
+        <HazardDrawer hazard={selected} busy={busy} onVerify={verify} onClose={() => setSelectedId(null)} />
       )}
     </div>
   )

@@ -4,7 +4,6 @@ import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 const BASE = (import.meta.env.VITE_API_BASE_URL || '/api').replace(/\/+$/, '')
 
 export type Severity = 1 | 2 | 3
-export type Tier = 1 | 2 | 3
 export type SourceType = 'crowd_report' | 'traffic_anomaly' | 'historical_basin' | 'ai_prediction' | 'external_feed'
 
 export interface ReportHazardProps {
@@ -12,7 +11,8 @@ export interface ReportHazardProps {
   report_id: string
   segment_id: number | null
   severity_level: Severity
-  vehicle_clearance_min: Tier
+  /** Lowest vehicle tier that can pass (1 sedan); the app treats every driver as a sedan. */
+  vehicle_clearance_min: number
   /** "Still there" percentage: fades slowly to 20% while nobody confirms it, never to 0. */
   confidence_score: number
   source_type: SourceType
@@ -59,6 +59,27 @@ export interface RoadSegmentProps {
 }
 export type RoadSegments = FeatureCollection<LineString, RoadSegmentProps>
 
+/**
+ * The AI's flood risk on a road (GET /hazards/ai-risk): next-24 h forecast, live risk while
+ * it rains, and confirmed when people report water there now.
+ */
+export interface AiRiskProps {
+  hazard_type: 'ai_risk'
+  segment_id: number
+  road_name: string | null
+  forecast_risk: number
+  forecast_peak_at: string | null
+  now_risk: number
+  confirmed: boolean
+}
+export type AiRisk = Feature<LineString, AiRiskProps>
+export interface AiRiskResponse {
+  type: 'FeatureCollection'
+  features: AiRisk[]
+  is_raining: boolean
+}
+
+export const isAiRisk = (f: Hazard | AiRisk): f is AiRisk => f.properties.hazard_type === 'ai_risk'
 export const isReport = (f: Hazard): f is ReportHazard => f.properties.hazard_type === 'report'
 export const isSegment = (f: Hazard): f is SegmentHazard => f.properties.hazard_type === 'segment_risk'
 
@@ -74,9 +95,13 @@ const post = (path: string, body: unknown) =>
     body: JSON.stringify(body),
   })
 
-/** Every active hazard. Tier filtering happens client-side so passable ones can still be shown. */
+/** Every active hazard, passable ones included (drawn smaller). */
 export function fetchHazards(): Promise<HazardResponse> {
   return fetch(`${BASE}/hazards/active`).then((r) => json<HazardResponse>(r))
+}
+
+export function fetchAiRisk(): Promise<AiRiskResponse> {
+  return fetch(`${BASE}/hazards/ai-risk`).then((r) => json<AiRiskResponse>(r))
 }
 
 /** The road network; the app keeps the chronic basins from it for offline warnings. */
@@ -103,12 +128,23 @@ export function fetchKnownSpots(): Promise<KnownSpots> {
   return fetch(`${BASE}/hazards/known-spots`).then((r) => json<KnownSpots>(r))
 }
 
-export function submitReport([lng, lat]: [number, number], severity: Severity) {
-  return post('/reports', { lat, lng, severity_level: severity }).then((r) => json<ReportHazardProps>(r))
+/** segmentId: the AI-flagged road being confirmed; linked when the pin is on it. */
+export function submitReport([lng, lat]: [number, number], severity: Severity, segmentId?: number) {
+  return post('/reports', { lat, lng, severity_level: severity, segment_id: segmentId }).then((r) =>
+    json<ReportHazardProps>(r),
+  )
 }
 
-export function verifyReport(reportId: string, action: 'confirm' | 'deny') {
+/** confirm: still flooded · dry: the water is gone · deny: it was never flooded. */
+export type Verdict = 'confirm' | 'dry' | 'deny'
+
+export function verifyReport(reportId: string, action: Verdict) {
   return post(`/reports/${reportId}/verify`, { action }).then((r) => json<ReportHazardProps & { is_active: boolean }>(r))
+}
+
+/** A driver's answer on an AI-flagged road with no report. Feeds the model's training. */
+export function sendAiFeedback(segmentId: number, action: 'dry' | 'deny') {
+  return post(`/segments/${segmentId}/feedback`, { action }).then((r) => json<{ feedback_id: string }>(r))
 }
 
 /** Anonymous speed ping: position and speed only, no identifiers. Failures are ignored. */
