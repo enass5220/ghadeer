@@ -37,7 +37,7 @@
 import logging
 import math
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 
 import httpx
@@ -47,7 +47,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import SessionLocal
-from services import mawasim, ml_predictor, weather
+from services import mawasim, ml_predictor, storm_log, weather
 
 log = logging.getLogger("floodguard.scheduler")
 
@@ -201,8 +201,11 @@ async def run_weather_poll(
     await weather.store_observation(session, obs)
     weather.cache.observation = obs
     if obs.is_raining:
-        scored = await ml_predictor.score_segments(session, rain_inputs(obs))
+        rain = rain_inputs(obs)
+        scored = await ml_predictor.score_segments(session, rain)
         log.info("Scored %d segments with the flood model", scored)
+        if scored:
+            await storm_log.snapshot(session, "observed", asdict(rain))
     return obs
 
 
@@ -217,6 +220,18 @@ async def run_forecast(
     scored = await ml_predictor.score_forecast(session, fc)
     await weather.store_forecast(session, fc, scored)
     peak = fc.peak
+    if scored and fc.wet_hours:
+        await storm_log.snapshot(
+            session,
+            "forecast",
+            {
+                "total_mm": fc.total_mm,
+                "horizon_hours": fc.horizon_hours,
+                "first_rain_at": fc.first_rain_at,
+                "peak_mm_h": peak.precipitation_1h_mm if peak else 0.0,
+                "peak_at": peak.at if peak else None,
+            },
+        )
     log.info(
         "Forecast: %.1f mm over %d h (peak %.1f mm/h at %s); scored %d segments",
         fc.total_mm,
