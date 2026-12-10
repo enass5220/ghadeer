@@ -127,7 +127,7 @@ export default function Sidebar(p: Props) {
               return (
                 <Card key={a.properties.report_id} accent="border-amber-400">
                   <Row
-                    title={seg?.road_name ?? 'Unmatched location'}
+                    title={seg?.road_name ?? a.properties.road_name ?? 'Unmatched location'}
                     badge={<Badge cls="bg-amber-500/20 text-amber-300">Traffic anomaly</Badge>}
                   />
                   <p className="text-xs text-slate-400">
@@ -162,7 +162,11 @@ export default function Sidebar(p: Props) {
               <ReportCard
                 key={f.properties.report_id}
                 r={f.properties}
-                road={f.properties.segment_id !== null ? segById.get(f.properties.segment_id)?.road_name ?? null : null}
+                road={
+                  (f.properties.segment_id !== null ? segById.get(f.properties.segment_id)?.road_name : null) ??
+                  f.properties.road_name ??
+                  null
+                }
                 highlighted={p.highlightReportId === f.properties.report_id}
                 onLocate={() => p.onLocateReport(f.properties, f.geometry.coordinates as [number, number])}
                 onVerify={() => {

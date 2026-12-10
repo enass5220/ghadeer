@@ -70,6 +70,8 @@ export interface ReportProps {
   /** Place name and map link of a report pulled from Mawasim. */
   external_place?: string | null
   external_url?: string | null
+  /** OpenStreetMap street name at the pin (also for pins off the imported road network). */
+  road_name?: string | null
 }
 
 /** A place people reported or operators confirmed flooded, kept after its reports are cleared. */

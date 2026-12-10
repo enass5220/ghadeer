@@ -12,6 +12,12 @@ export function haversineM(a: LngLat, b: LngLat): number {
   return 2 * R * Math.asin(Math.sqrt(h))
 }
 
+/** "350 m" / "4.2 km" / "38 km": how far a report pin is from the driver. */
+export function formatDistance(m: number, units = { m: 'm', km: 'km' }): string {
+  if (m < 1000) return `${Math.round(m / 10) * 10} ${units.m}`
+  return m < 10000 ? `${(m / 1000).toFixed(1)} ${units.km}` : `${Math.round(m / 1000)} ${units.km}`
+}
+
 /** Initial bearing from a to b, degrees clockwise from north, 0..360. */
 export function bearingDeg(a: LngLat, b: LngLat): number {
   const [l1, p1, l2, p2] = [toRad(a[0]), toRad(a[1]), toRad(b[0]), toRad(b[1])]

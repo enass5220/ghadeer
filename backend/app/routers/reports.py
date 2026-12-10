@@ -1,12 +1,13 @@
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import get_settings
 from app.db import get_session
-from app.schemas import ReportCreate, ReportOut, ReportVerify
+from app.schemas import ReportCreate, ReportOut, ReportVerify, StreetNameOut
+from services.street_names import resolve_street_name
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -18,7 +19,7 @@ DEACTIVATE_BELOW = 15.0
 REPORT_COLUMNS = """
     report_id, segment_id, severity_level, vehicle_clearance_min,
     confidence_score::float, source_type, confirmations_count, denials_count,
-    is_active, created_at, last_confirmed_at
+    is_active, created_at, last_confirmed_at, road_name, road_name_source
 """
 
 
@@ -30,10 +31,26 @@ def clearance_for_severity(severity: int) -> int:
     return severity
 
 
+@router.get("/street-name", response_model=StreetNameOut)
+async def street_name(
+    lat: float = Query(ge=-90, le=90),
+    lng: float = Query(ge=-180, le=180),
+    session: AsyncSession = Depends(get_session),
+) -> StreetNameOut:
+    """The OpenStreetMap street name at a pin, shown while a driver places a report."""
+    name, source = await resolve_street_name(session, lat, lng)
+    return StreetNameOut(road_name=name, source=source)
+
+
 @router.post("", response_model=ReportOut, status_code=201)
 async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_session)):
-    """Drop a flood pin; it links to the nearest road segment within the snap distance, or
-    to body.segment_id (the AI-flagged road a driver confirms) when that is within it."""
+    """Drop a flood pin anywhere on the map (no distance limit from the driver).
+
+    It links to the nearest road segment within the snap distance, or to body.segment_id
+    (the AI-flagged road a driver confirms) when that is within it, and keeps the OSM
+    street name at the pin (see services.street_names).
+    """
+    road_name, road_name_source = await resolve_street_name(session, body.lat, body.lng)
     row = (
         (
             await session.execute(
@@ -49,9 +66,10 @@ async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_
                     LIMIT 1
                 )
                 INSERT INTO flood_reports (segment_id, geom, severity_level,
-                    vehicle_clearance_min, confidence_score, source_type)
+                    vehicle_clearance_min, confidence_score, source_type,
+                    road_name, road_name_source)
                 SELECT (SELECT segment_id FROM nearest), pt.g, :severity, :clearance,
-                       :confidence, 'crowd_report'
+                       :confidence, 'crowd_report', :road_name, :road_name_source
                 FROM pt
                 RETURNING {REPORT_COLUMNS}
                 """
@@ -64,6 +82,8 @@ async def create_report(body: ReportCreate, session: AsyncSession = Depends(get_
                     "severity": body.severity_level,
                     "clearance": clearance_for_severity(body.severity_level),
                     "confidence": INITIAL_CONFIDENCE,
+                    "road_name": road_name,
+                    "road_name_source": road_name_source,
                 },
             )
         )
